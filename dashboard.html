@@ -11,7 +11,7 @@
       try {
         var isAndroid = Boolean(window.AndroidBridge) || /SIKarcisAndroid/i.test(navigator.userAgent || '');
         if (!isAndroid && location.protocol.indexOf('http') === 0 && location.hostname !== 'appassets.androidplatform.net') {
-          var VER = '1.2.6';
+          var VER = '1.2.7';
           var params = new URLSearchParams(location.search);
           if (params.get('v') !== VER && sessionStorage.getItem('sikarcis_dash_ver') !== VER) {
             sessionStorage.setItem('sikarcis_dash_ver', VER);
@@ -52,7 +52,7 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-  <link rel="stylesheet" href="./css/style.css?v=1.2.6" />
+  <link rel="stylesheet" href="./css/style.css?v=1.2.7" />
 </head>
 <body class="h-full pearl-theme bg-pearl-pattern text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden">
   <!-- Toast Notification Container -->
@@ -244,7 +244,7 @@
       <div class="p-4 border-t border-slate-800/90 bg-slate-950/40 shrink-0 space-y-2.5">
         <a
           id="btn-download-apk-sidebar"
-          href="./apk/SI-KARCIS-Dispora.apk?v=1.2.6"
+          href="./apk/SI-KARCIS-Dispora.apk?v=1.2.7"
           download="SI-KARCIS-Dispora.apk"
           class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600/90 hover:bg-emerald-600 text-white shadow-xs transition"
         >
@@ -768,37 +768,34 @@
                   <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
                     <div class="sm:col-span-5">
                       <div class="flex items-center justify-between mb-1.5">
-                        <label for="stok-facility-name" class="block text-xs font-medium text-slate-600">Nama Fasilitas</label>
+                        <label for="stok-facility" class="block text-xs font-medium text-slate-600">Pilih Fasilitas *</label>
                         <button type="button" data-jump-nav="fasilitas" class="text-[11px] font-semibold text-blue-700 hover:underline">
-                          Tarif Perda
+                          Kelola Fasilitas &amp; Tarif
                         </button>
                       </div>
-                      <input
-                        id="stok-facility-name"
-                        type="text"
-                        list="datalist-stok-facilities"
-                        autocomplete="off"
+                      <select
+                        id="stok-facility"
                         required
-                        placeholder="Ketik atau pilih fasilitas"
                         class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-600 transition"
-                      />
-                      <datalist id="datalist-stok-facilities"></datalist>
-                      <p id="stok-facility-match-hint" class="hidden"></p>
+                      >
+                        <option value="">-- Pilih Fasilitas dari Fasilitas &amp; Tarif --</option>
+                      </select>
                     </div>
                     <div class="sm:col-span-4">
-                      <label for="stok-tarif" class="block text-xs font-medium text-slate-600 mb-1.5">Tarif / Harga Karcis (Rp)</label>
+                      <label for="stok-tarif" class="block text-xs font-medium text-slate-600 mb-1.5">Tarif Karcis (Rp)</label>
                       <input
                         id="stok-tarif"
                         type="number"
                         min="0"
                         step="100"
+                        readonly
                         required
-                        placeholder="5000"
-                        class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white font-mono-seri focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-600 transition"
+                        placeholder="Otomatis dari Fasilitas"
+                        class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 font-mono-seri cursor-not-allowed focus:outline-none"
                       />
                     </div>
                     <div class="sm:col-span-3">
-                      <label for="stok-kode" class="block text-xs font-medium text-slate-600 mb-1.5">Kode Seri</label>
+                      <label for="stok-kode" class="block text-xs font-medium text-slate-600 mb-1.5">Kode Seri *</label>
                       <input
                         id="stok-kode"
                         type="text"
@@ -953,7 +950,8 @@
             <div class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 mb-5 border-b border-slate-100">
                 <div>
-                  <h2 class="text-base sm:text-lg font-semibold text-slate-900">Fasilitas &amp; Tarif Perda</h2>
+                  <h2 class="text-base sm:text-lg font-semibold text-slate-900">Fasilitas &amp; Tarif</h2>
+                  <p class="text-xs text-slate-500 mt-0.5">Daftarkan nama fasilitas dan tarif karcis (kode seri ditentukan saat menambah stok)</p>
                 </div>
                 <button
                   type="button"
@@ -977,7 +975,7 @@
                   <input
                     id="filter-fac-search"
                     type="search"
-                    placeholder="Cari nama atau kode fasilitas..."
+                    placeholder="Cari nama fasilitas..."
                     class="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none"
                   />
                 </div>
@@ -988,8 +986,7 @@
                   <thead>
                     <tr class="border-b border-slate-200 text-xs font-semibold text-slate-600 bg-slate-50/80">
                       <th class="py-3 px-4">Nama Fasilitas</th>
-                      <th class="py-3 px-4">Kode Seri</th>
-                      <th class="py-3 px-4 text-right">Tarif Perda</th>
+                      <th class="py-3 px-4 text-right">Tarif Satuan (Rp)</th>
                       <th class="py-3 px-4 text-right">Aksi</th>
                     </tr>
                   </thead>
@@ -1008,10 +1005,21 @@
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 mb-5 border-b border-slate-100">
                 <div>
                   <h2 class="text-base sm:text-lg font-semibold text-slate-900">Akun Petugas</h2>
+                  <p class="text-xs text-slate-500 mt-0.5">Tentukan fasilitas yang dapat diajukan oleh tiap akun petugas sejak awal pendaftaran</p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <span id="users-summary-pending" class="px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200">0 Menunggu</span>
                   <span id="users-summary-approved" class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">0 Aktif</span>
+                  <button
+                    type="button"
+                    id="btn-admin-add-user"
+                    class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold shadow-2xs transition"
+                  >
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+                    </svg>
+                    <span>Daftarkan Petugas</span>
+                  </button>
                 </div>
               </div>
 
@@ -1043,7 +1051,7 @@
                     <tr class="border-b border-slate-200 text-xs font-semibold text-slate-600 bg-slate-50/80">
                       <th class="py-3 px-4">Nama Lengkap</th>
                       <th class="py-3 px-4">Unit / Lokasi Tugas</th>
-                      <th class="py-3 px-4 text-center">Peran</th>
+                      <th class="py-3 px-4">Fasilitas Ditugaskan</th>
                       <th class="py-3 px-4 text-center">Status</th>
                       <th class="py-3 px-4">Tanggal Daftar</th>
                       <th class="py-3 px-4 text-right">Aksi</th>
@@ -1185,7 +1193,7 @@
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div class="sm:col-span-2">
                       <label for="sig-instansi" class="block text-xs font-medium text-slate-700 mb-1">Nama Instansi / Kop Surat</label>
-                      <input id="sig-instansi" type="text" placeholder="DINAS PARIWISATA & KEBUDAYAAN" class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300" />
+                      <input id="sig-instansi" type="text" placeholder="PEMERINTAH KABUPATEN MALANG - DINAS PEMUDA DAN OLAHRAGA" class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300" />
                     </div>
                     <div>
                       <label for="sig-kota" class="block text-xs font-medium text-slate-700 mb-1">Kota</label>
@@ -1198,15 +1206,15 @@
                       <p class="text-xs font-semibold text-blue-700">Pejabat Mengetahui (Kiri)</p>
                       <div>
                         <label for="sig-mengetahui-jabatan" class="block text-xs font-medium text-slate-600 mb-1">Jabatan</label>
-                        <input id="sig-mengetahui-jabatan" type="text" placeholder="Kepala UPT Pengelola Retribusi" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
+                        <input id="sig-mengetahui-jabatan" type="text" placeholder="Kepala Dinas Pemuda dan Olahraga" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
                       </div>
                       <div>
-                        <label for="sig-mengetahui-nama" class="block text-xs font-medium text-slate-600 mb-1">Nama &amp; Gelar</label>
-                        <input id="sig-mengetahui-nama" type="text" placeholder="Drs. H. Ahmad Fauzi, M.Si" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
+                        <label for="sig-mengetahui-nama" class="block text-xs font-medium text-slate-600 mb-1">Nama Lengkap &amp; Gelar</label>
+                        <input id="sig-mengetahui-nama" type="text" placeholder="Nama Pejabat Mengetahui" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
                       </div>
                       <div>
-                        <label for="sig-mengetahui-nip" class="block text-xs font-medium text-slate-600 mb-1">NIP (Opsional)</label>
-                        <input id="sig-mengetahui-nip" type="text" placeholder="NIP. 19750412 200112 1 003" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white font-mono-seri" />
+                        <label for="sig-mengetahui-nip" class="block text-xs font-medium text-slate-600 mb-1">Nomor Induk Pegawai (Opsional)</label>
+                        <input id="sig-mengetahui-nip" type="text" placeholder="Nomor Induk Pegawai 19750412 200112 1 003" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white font-mono-seri" />
                       </div>
                     </div>
 
@@ -1217,12 +1225,12 @@
                         <input id="sig-pengelola-jabatan" type="text" placeholder="Bendahara Penerimaan Pembantu" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
                       </div>
                       <div>
-                        <label for="sig-pengelola-nama" class="block text-xs font-medium text-slate-600 mb-1">Nama &amp; Gelar</label>
-                        <input id="sig-pengelola-nama" type="text" placeholder="Siti Aminah, S.E." class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
+                        <label for="sig-pengelola-nama" class="block text-xs font-medium text-slate-600 mb-1">Nama Lengkap &amp; Gelar</label>
+                        <input id="sig-pengelola-nama" type="text" placeholder="Nama Bendahara Penerimaan" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white" />
                       </div>
                       <div>
-                        <label for="sig-pengelola-nip" class="block text-xs font-medium text-slate-600 mb-1">NIP (Opsional)</label>
-                        <input id="sig-pengelola-nip" type="text" placeholder="NIP. 19860819 201001 2 009" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white font-mono-seri" />
+                        <label for="sig-pengelola-nip" class="block text-xs font-medium text-slate-600 mb-1">Nomor Induk Pegawai (Opsional)</label>
+                        <input id="sig-pengelola-nip" type="text" placeholder="Nomor Induk Pegawai 19860819 201001 2 009" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white font-mono-seri" />
                       </div>
                     </div>
                   </div>
@@ -1230,74 +1238,74 @@
               </div>
             </div>
 
-            <!-- Printable Official Report Card -->
-            <div class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-8 print-card-reset">
+            <!-- Printable Official Report Card (Format Dinas Hitam Murni & Proporsional) -->
+            <div class="official-dinas-report bg-white rounded-2xl border border-black p-5 sm:p-8 print-card-reset">
               <!-- Official Letterhead (Kop Surat Resmi) -->
-              <div class="border-b-2 border-slate-900 pb-4 mb-6 text-center">
-                <p id="print-kop-instansi" class="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-900">
-                  PEMERINTAH DAERAH / UPT PENGELOLA RETRIBUSI DAERAH
+              <div class="border-b-2 border-black pb-4 mb-6 text-center">
+                <p id="print-kop-instansi" class="text-sm sm:text-base font-extrabold uppercase tracking-wide text-black">
+                  PEMERINTAH KABUPATEN MALANG — DINAS PEMUDA DAN OLAHRAGA
                 </p>
-                <h2 id="print-kop-judul" class="text-base sm:text-xl font-extrabold uppercase tracking-tight text-slate-900 mt-0.5">
-                  LAPORAN REKAPITULASI PEMASUKAN DAN PENGELUARAN KARCIS RETRIBUSI
+                <h2 id="print-kop-judul" class="text-base sm:text-lg font-extrabold uppercase tracking-tight text-black mt-1">
+                  LAPORAN REKAPITULASI KELUAR DAN MASUK PENAMBAHAN KARCIS RETRIBUSI
                 </h2>
-                <p id="print-kop-meta" class="text-xs text-slate-600 mt-1 font-medium">
+                <p id="print-kop-meta" class="text-xs text-black mt-1.5 font-medium">
                   Tahun Anggaran: 2026 | Periode: Semua Tanggal | Fasilitas: Semua Fasilitas
                 </p>
               </div>
 
-              <!-- Executive Summary Strip (Pemasukan & Pengeluaran Karcis) -->
+              <!-- Ringkasan Rekapitulasi Dinas (Tanpa Singkatan kecuali Rp, Warna Hitam) -->
               <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
-                <div class="rounded-xl border border-slate-200 p-3 bg-slate-50/60">
-                  <p class="text-[10px] font-bold text-blue-700 uppercase">Pemasukan Karcis (Stok)</p>
-                  <p id="rep-sum-stok-masuk" class="text-sm sm:text-base font-extrabold text-slate-900 mt-0.5 tabular-nums">0 Lembar</p>
-                  <p id="rep-sum-stok-masuk-bdl" class="text-[11px] text-slate-500 tabular-nums">0 Bdl 0 Lbr</p>
+                <div class="dinas-summary-box rounded-lg border border-black p-3 bg-white">
+                  <p class="text-[11px] font-bold uppercase text-black">Karcis Masuk (Penambahan)</p>
+                  <p id="rep-sum-stok-masuk" class="text-sm sm:text-base font-extrabold text-black mt-0.5 tabular-nums">0 Lembar</p>
+                  <p id="rep-sum-stok-masuk-bdl" class="text-[11px] text-black tabular-nums">0 Bendel 0 Lembar</p>
                 </div>
-                <div class="rounded-xl border border-slate-200 p-3 bg-slate-50/60">
-                  <p class="text-[10px] font-bold text-indigo-700 uppercase">Pengeluaran (Distribusi)</p>
-                  <p id="rep-sum-keluar" class="text-sm sm:text-base font-extrabold text-slate-900 mt-0.5 tabular-nums">0 Lembar</p>
-                  <p id="rep-sum-keluar-bdl" class="text-[11px] text-slate-500 tabular-nums">0 Bdl 0 Lbr</p>
+                <div class="dinas-summary-box rounded-lg border border-black p-3 bg-white">
+                  <p class="text-[11px] font-bold uppercase text-black">Karcis Keluar (Distribusi)</p>
+                  <p id="rep-sum-keluar" class="text-sm sm:text-base font-extrabold text-black mt-0.5 tabular-nums">0 Lembar</p>
+                  <p id="rep-sum-keluar-bdl" class="text-[11px] text-black tabular-nums">0 Bendel 0 Lembar</p>
                 </div>
-                <div class="rounded-xl border border-slate-200 p-3 bg-slate-50/60">
-                  <p class="text-[10px] font-bold text-emerald-700 uppercase">Terpakai &amp; Retur</p>
-                  <p id="rep-sum-terjual" class="text-sm sm:text-base font-extrabold text-blue-700 mt-0.5 tabular-nums">0 Lbr</p>
-                  <p id="rep-sum-retur" class="text-[11px] text-amber-700 font-semibold tabular-nums">Retur: 0 Lbr</p>
+                <div class="dinas-summary-box rounded-lg border border-black p-3 bg-white">
+                  <p class="text-[11px] font-bold uppercase text-black">Karcis Terpakai &amp; Dikembalikan</p>
+                  <p id="rep-sum-terjual" class="text-sm sm:text-base font-extrabold text-black mt-0.5 tabular-nums">0 Lembar</p>
+                  <p id="rep-sum-retur" class="text-[11px] text-black font-medium tabular-nums">Dikembalikan: 0 Lembar</p>
                 </div>
-                <div class="rounded-xl border border-slate-200 p-3 bg-slate-50/60">
-                  <p class="text-[10px] font-bold text-emerald-700 uppercase">Pemasukan Retribusi (Rp)</p>
-                  <p id="rep-sum-nominal" class="text-sm sm:text-base font-extrabold text-emerald-700 mt-0.5 tabular-nums">Rp 0</p>
-                  <p id="rep-sum-lunas" class="text-[11px] text-emerald-600 font-medium tabular-nums">Lunas: Rp 0</p>
+                <div class="dinas-summary-box rounded-lg border border-black p-3 bg-white">
+                  <p class="text-[11px] font-bold uppercase text-black">Penerimaan Retribusi (Rp)</p>
+                  <p id="rep-sum-nominal" class="text-sm sm:text-base font-extrabold text-black mt-0.5 tabular-nums">Rp 0</p>
+                  <p id="rep-sum-lunas" class="text-[11px] text-black font-medium tabular-nums">Lunas Setor: Rp 0</p>
                 </div>
-                <div class="col-span-2 sm:col-span-1 rounded-xl border border-slate-200 p-3 bg-slate-50/60">
-                  <p class="text-[10px] font-bold text-amber-700 uppercase">Belum Setor (Rp)</p>
-                  <p id="rep-sum-belum" class="text-sm sm:text-base font-extrabold text-amber-700 mt-0.5 tabular-nums">Rp 0</p>
-                  <p id="rep-sum-count" class="text-[11px] text-slate-500 tabular-nums">0 Transaksi</p>
+                <div class="col-span-2 sm:col-span-1 dinas-summary-box rounded-lg border border-black p-3 bg-white">
+                  <p class="text-[11px] font-bold uppercase text-black">Belum Setor (Rp)</p>
+                  <p id="rep-sum-belum" class="text-sm sm:text-base font-extrabold text-black mt-0.5 tabular-nums">Rp 0</p>
+                  <p id="rep-sum-count" class="text-[11px] text-black tabular-nums">0 Transaksi</p>
                 </div>
               </div>
 
               <!-- BAGIAN I: TABEL REKAPITULASI MASUK (PENAMBAHAN) KARCIS -->
               <div id="rep-section-pemasukan" class="mb-8">
                 <div class="flex items-center justify-between mb-2.5">
-                  <h3 class="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900">
-                    I. Rekapitulasi Masuk (Penambahan) Karcis
+                  <h3 class="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-black">
+                    I. Rekapitulasi Karcis Masuk (Penambahan Stok Karcis)
                   </h3>
                 </div>
                 <div class="overflow-x-auto">
-                  <table class="w-full text-left border-collapse print-table">
+                  <table class="w-full text-left border-collapse print-table dinas-table">
                     <thead>
-                      <tr class="border-y border-slate-300 bg-slate-100/90 text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                        <th class="py-2 px-3 text-center">No</th>
-                        <th class="py-2 px-3">Tanggal</th>
-                        <th class="py-2 px-3">Jenis Fasilitas</th>
-                        <th class="py-2 px-3 text-center">Kode</th>
-                        <th class="py-2 px-3">Rentang Nomor Seri Masuk</th>
-                        <th class="py-2 px-3 text-right">Jml Masuk (Lbr)</th>
-                        <th class="py-2 px-3 text-center">Volume (Bendel)</th>
-                        <th class="py-2 px-3 text-right">Sisa Saat Ini (Lbr)</th>
-                        <th class="py-2 px-3 text-right">Tarif Satuan (Rp)</th>
-                        <th class="py-2 px-3 text-right">Nilai Potensi (Rp)</th>
+                      <tr class="text-[11px] font-bold uppercase text-black">
+                        <th class="py-2.5 px-2.5 text-center">Nomor</th>
+                        <th class="py-2.5 px-2.5">Tanggal Masuk</th>
+                        <th class="py-2.5 px-2.5">Nama Fasilitas</th>
+                        <th class="py-2.5 px-2.5 text-center">Kode Seri</th>
+                        <th class="py-2.5 px-2.5">Rentang Nomor Seri Masuk</th>
+                        <th class="py-2.5 px-2.5 text-right">Jumlah Masuk (Lembar)</th>
+                        <th class="py-2.5 px-2.5 text-center">Volume (Bendel)</th>
+                        <th class="py-2.5 px-2.5 text-right">Sisa Stok (Lembar)</th>
+                        <th class="py-2.5 px-2.5 text-right">Tarif Satuan (Rp)</th>
+                        <th class="py-2.5 px-2.5 text-right">Nilai Potensi (Rp)</th>
                       </tr>
                     </thead>
-                    <tbody id="rep-pemasukan-body" class="divide-y divide-slate-200 text-xs"></tbody>
+                    <tbody id="rep-pemasukan-body" class="text-xs text-black"></tbody>
                     <tfoot id="rep-pemasukan-foot"></tfoot>
                   </table>
                 </div>
@@ -1306,54 +1314,54 @@
               <!-- BAGIAN II: TABEL REKAPITULASI KELUAR (PENGELUARAN) KARCIS & SETORAN RETRIBUSI -->
               <div id="rep-section-pengeluaran">
                 <div class="flex items-center justify-between mb-2.5">
-                  <h3 class="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900">
-                    II. Rekapitulasi Keluar (Pengeluaran) Karcis, Retur Seri &amp; Realisasi Setoran Retribusi
+                  <h3 class="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-black">
+                    II. Rekapitulasi Karcis Keluar (Distribusi Petugas), Pengembalian Seri, dan Realisasi Setoran Retribusi
                   </h3>
                 </div>
                 <div id="report-table-desktop" class="hidden md:block overflow-x-auto">
-                  <table class="w-full text-left border-collapse print-table">
+                  <table class="w-full text-left border-collapse print-table dinas-table">
                     <thead>
-                      <tr class="border-y border-slate-300 bg-slate-100/90 text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                        <th class="py-2.5 px-3 text-center">No</th>
-                        <th class="py-2.5 px-3">Tanggal</th>
-                        <th class="py-2.5 px-3">Penerima / Petugas</th>
-                        <th class="py-2.5 px-3">Jenis Fasilitas</th>
-                        <th class="py-2.5 px-3 text-right">Tarif (Rp)</th>
-                        <th class="py-2.5 px-3">Seri Keluar</th>
-                        <th class="py-2.5 px-3 text-right">Keluar</th>
-                        <th class="py-2.5 px-3">Seri Terpakai</th>
-                        <th class="py-2.5 px-3 text-right">Terpakai</th>
-                        <th class="py-2.5 px-3">Seri Retur</th>
-                        <th class="py-2.5 px-3 text-right">Retur</th>
-                        <th class="py-2.5 px-3 text-right">Total Nominal (Rp)</th>
-                        <th class="py-2.5 px-3 text-center">Status</th>
+                      <tr class="text-[11px] font-bold uppercase text-black">
+                        <th class="py-2.5 px-2 text-center">Nomor</th>
+                        <th class="py-2.5 px-2">Tanggal</th>
+                        <th class="py-2.5 px-2">Nama Penerima / Petugas</th>
+                        <th class="py-2.5 px-2">Nama Fasilitas</th>
+                        <th class="py-2.5 px-2 text-right">Tarif Satuan (Rp)</th>
+                        <th class="py-2.5 px-2">Nomor Seri Keluar</th>
+                        <th class="py-2.5 px-2 text-right">Jumlah Keluar (Lembar)</th>
+                        <th class="py-2.5 px-2">Nomor Seri Terpakai</th>
+                        <th class="py-2.5 px-2 text-right">Jumlah Terpakai (Lembar)</th>
+                        <th class="py-2.5 px-2">Nomor Seri Dikembalikan</th>
+                        <th class="py-2.5 px-2 text-right">Jumlah Dikembalikan (Lembar)</th>
+                        <th class="py-2.5 px-2 text-right">Total Nominal (Rp)</th>
+                        <th class="py-2.5 px-2 text-center">Status Setoran</th>
                       </tr>
                     </thead>
-                    <tbody id="rep-table-body" class="divide-y divide-slate-200 text-xs"></tbody>
+                    <tbody id="rep-table-body" class="text-xs text-black"></tbody>
                     <tfoot id="rep-table-foot"></tfoot>
                   </table>
                 </div>
 
-                <!-- Mobile Report Cards -->
+                <!-- Mobile Report Cards (Tetap Warna Hitam & Tanpa Singkatan) -->
                 <div id="report-mobile-cards" class="md:hidden space-y-3 no-print"></div>
               </div>
 
               <!-- Official Signature Block -->
-              <div class="print-signature-block grid grid-cols-1 sm:grid-cols-2 gap-8 mt-10 pt-6 border-t border-slate-200 text-xs sm:text-sm text-slate-800">
+              <div class="print-signature-block grid grid-cols-1 sm:grid-cols-2 gap-8 mt-10 pt-6 border-t border-black text-xs sm:text-sm text-black">
                 <div class="text-center">
-                  <p class="font-medium text-slate-600">Mengetahui,</p>
-                  <p id="print-sig-mengetahui-jabatan" class="font-bold text-slate-900 mt-0.5">Kepala UPT Pengelola Retribusi</p>
+                  <p class="font-medium text-black">Mengetahui,</p>
+                  <p id="print-sig-mengetahui-jabatan" class="font-bold text-black mt-0.5">Kepala Dinas Pemuda dan Olahraga</p>
                   <div class="h-20"></div>
-                  <p id="print-sig-mengetahui-nama" class="font-extrabold underline text-slate-900">( ................................................ )</p>
-                  <p id="print-sig-mengetahui-nip" class="text-xs font-mono-seri text-slate-600 mt-0.5"></p>
+                  <p id="print-sig-mengetahui-nama" class="font-extrabold underline text-black">( ................................................ )</p>
+                  <p id="print-sig-mengetahui-nip" class="text-xs font-mono-seri text-black mt-0.5"></p>
                 </div>
 
                 <div class="text-center">
-                  <p id="print-sig-kota-tanggal" class="font-medium text-slate-600">Malang, 14 November 2026</p>
-                  <p id="print-sig-pengelola-jabatan" class="font-bold text-slate-900 mt-0.5">Bendahara Penerimaan Pembantu</p>
+                  <p id="print-sig-kota-tanggal" class="font-medium text-black">Malang, 2 Desember 2026</p>
+                  <p id="print-sig-pengelola-jabatan" class="font-bold text-black mt-0.5">Bendahara Penerimaan Pembantu</p>
                   <div class="h-20"></div>
-                  <p id="print-sig-pengelola-nama" class="font-extrabold underline text-slate-900">( ................................................ )</p>
-                  <p id="print-sig-pengelola-nip" class="text-xs font-mono-seri text-slate-600 mt-0.5"></p>
+                  <p id="print-sig-pengelola-nama" class="font-extrabold underline text-black">( ................................................ )</p>
+                  <p id="print-sig-pengelola-nip" class="text-xs font-mono-seri text-black mt-0.5"></p>
                 </div>
               </div>
             </div>
@@ -1362,63 +1370,66 @@
           <!-- ================================================================
                VIEW 7: PORTAL KHUSUS PETUGAS / USER (PERMINTAAN & RETUR SERI)
                ================================================================ -->
-          <section id="view-portal-user" class="view-section hidden space-y-6 view-enter">
+          <section id="view-portal-user" class="view-section hidden space-y-6 view-enter overflow-x-hidden">
             <!-- Banner Ringkas Petugas -->
-            <div class="rounded-2xl bg-gradient-to-r from-blue-900 via-slate-900 to-slate-900 text-white p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 class="text-lg sm:text-xl font-extrabold">Halo, <span id="portal-user-welcome-name">Petugas</span></h2>
+            <div class="rounded-2xl bg-gradient-to-r from-blue-900 via-slate-900 to-slate-900 text-white p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="min-w-0 portal-safe-wrap">
+                <h2 class="text-base sm:text-xl font-extrabold leading-snug">Halo, <span id="portal-user-welcome-name">Petugas</span></h2>
+                <p id="portal-user-facilities-label" class="text-xs text-blue-200 mt-1 leading-relaxed">Fasilitas Tugas: Memuat...</p>
               </div>
-              <div class="shrink-0 rounded-xl bg-slate-800/90 border border-slate-700 px-4 py-2 text-xs">
+              <div class="self-start sm:self-auto max-w-full rounded-xl bg-slate-800/90 border border-slate-700 px-3.5 py-2 text-xs portal-safe-wrap">
                 <span class="text-slate-400">Unit Tugas: </span>
                 <span id="portal-user-unit-label" class="font-bold text-emerald-400">&mdash;</span>
               </div>
             </div>
 
             <!-- 4 Kartu Ringkasan Petugas -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-              <div class="bg-white rounded-2xl border border-slate-200 p-4.5 shadow-2xs">
-                <p class="text-xs font-semibold text-slate-500 uppercase">Permintaan Menunggu</p>
-                <p id="user-kpi-pending" class="text-2xl font-extrabold text-amber-600 mt-1 tabular-nums">0 Pengajuan</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs min-w-0 portal-safe-wrap">
+                <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Permintaan Menunggu</p>
+                <p id="user-kpi-pending" class="text-xl sm:text-2xl font-extrabold text-amber-600 mt-1 tabular-nums">0 Pengajuan</p>
               </div>
-              <div class="bg-white rounded-2xl border border-slate-200 p-4.5 shadow-2xs">
-                <p class="text-xs font-semibold text-slate-500 uppercase">Total Karcis Diterima</p>
-                <p id="user-kpi-diterima" class="text-2xl font-extrabold text-blue-700 mt-1 tabular-nums">0 Lembar</p>
-                <p id="user-kpi-diterima-bdl" class="text-[11px] text-slate-500 mt-1 tabular-nums">0 Bendel 0 Lbr</p>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs min-w-0 portal-safe-wrap">
+                <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Total Karcis Diterima</p>
+                <p id="user-kpi-diterima" class="text-xl sm:text-2xl font-extrabold text-blue-700 mt-1 tabular-nums">0 Lembar</p>
+                <p id="user-kpi-diterima-bdl" class="text-[11px] text-slate-500 mt-1 tabular-nums">0 Bendel 0 Lembar</p>
               </div>
-              <div class="bg-white rounded-2xl border border-slate-200 p-4.5 shadow-2xs">
-                <p class="text-xs font-semibold text-slate-500 uppercase">Karcis Terpakai</p>
-                <p id="user-kpi-terpakai" class="text-2xl font-extrabold text-emerald-600 mt-1 tabular-nums">0 Lembar</p>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs min-w-0 portal-safe-wrap">
+                <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Karcis Terpakai</p>
+                <p id="user-kpi-terpakai" class="text-xl sm:text-2xl font-extrabold text-emerald-600 mt-1 tabular-nums">0 Lembar</p>
                 <p id="user-kpi-nominal" class="text-[11px] text-emerald-700 font-semibold mt-1 tabular-nums">Nilai: Rp 0</p>
               </div>
-              <div class="bg-white rounded-2xl border border-slate-200 p-4.5 shadow-2xs">
-                <p class="text-xs font-semibold text-slate-500 uppercase">Sisa Dikembalikan (Retur)</p>
-                <p id="user-kpi-retur" class="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">0 Lembar</p>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs min-w-0 portal-safe-wrap">
+                <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Sisa Dikembalikan</p>
+                <p id="user-kpi-retur" class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">0 Lembar</p>
               </div>
             </div>
 
             <!-- Form Pengajuan Permintaan Karcis Baru (Oleh User) -->
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6">
-                <div class="pb-4 mb-4 border-b border-slate-100">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+              <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-6 min-w-0">
+                <div class="pb-3.5 mb-4 border-b border-slate-100">
                   <h3 class="text-base sm:text-lg font-bold text-slate-900">Ajukan Permintaan Karcis</h3>
+                  <p class="text-xs text-slate-500 mt-0.5">Pilih karcis berdasarkan fasilitas &amp; nomor seri yang tersedia untuk akun Anda</p>
                 </div>
 
                 <form id="form-user-request" class="space-y-4" novalidate>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
+                  <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                    <div class="sm:col-span-4 min-w-0">
                       <label for="req-tanggal" class="block text-xs font-semibold text-slate-700 mb-1.5">Tanggal Kebutuhan *</label>
-                      <input id="req-tanggal" type="date" required class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700" />
+                      <input id="req-tanggal" type="date" required class="w-full min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700" />
                     </div>
-                    <div>
-                      <label for="req-facility" class="block text-xs font-semibold text-slate-700 mb-1.5">Pilih Jenis Fasilitas *</label>
-                      <select id="req-facility" required class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700">
-                        <option value="">-- Pilih Jenis Fasilitas --</option>
+                    <div class="sm:col-span-8 min-w-0">
+                      <label for="req-facility" class="block text-xs font-semibold text-slate-700 mb-1.5">Pilih Karcis *</label>
+                      <select id="req-facility" required class="w-full min-w-0 max-w-full truncate px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700">
+                        <option value="">-- Pilih Karcis --</option>
                       </select>
+                      <p id="req-karcis-stock-info" class="text-[11px] font-medium text-slate-500 mt-1.5 leading-snug portal-safe-wrap"></p>
                     </div>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
+                    <div class="min-w-0">
                       <label for="req-jumlah" class="block text-xs font-semibold text-slate-700 mb-1.5">Jumlah Karcis Diminta (Lembar) *</label>
                       <input
                         id="req-jumlah"
@@ -1427,18 +1438,18 @@
                         step="1"
                         required
                         placeholder="100"
-                        class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 font-mono-seri focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                        class="w-full min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-mono-seri focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                       />
                     </div>
 
-                    <div>
+                    <div class="min-w-0">
                       <label for="req-catatan" class="block text-xs font-semibold text-slate-700 mb-1.5">Shift / Lokasi Tugas *</label>
                       <input
                         id="req-catatan"
                         type="text"
                         required
                         placeholder="Contoh: Loket Pagi Area Timur"
-                        class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                        class="w-full min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                       />
                     </div>
                   </div>
@@ -1447,9 +1458,9 @@
                     <button
                       type="submit"
                       id="btn-submit-user-request"
-                      class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-sm transition min-h-[42px]"
+                      class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-sm transition min-h-[42px]"
                     >
-                      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
                       </svg>
                       <span>Kirim Permintaan</span>
@@ -1459,10 +1470,14 @@
               </div>
 
               <!-- Preview Pengajuan User -->
-              <div class="lg:col-span-4 bg-slate-900 text-white rounded-2xl border border-slate-800 p-5 sm:p-6 flex flex-col justify-between">
-                <div class="space-y-4">
+              <div class="lg:col-span-4 bg-slate-900 text-white rounded-2xl border border-slate-800 p-4 sm:p-6 flex flex-col justify-between min-w-0 portal-safe-wrap">
+                <div class="space-y-3.5">
                   <div class="pb-3 border-b border-slate-800 flex items-center justify-between">
                     <span class="text-xs font-bold uppercase tracking-wider text-blue-400">Ringkasan Permintaan</span>
+                  </div>
+                  <div class="rounded-xl bg-slate-800/80 border border-slate-700 p-3.5">
+                    <p class="text-[11px] text-slate-400">Sisa Stok Seri Terpilih</p>
+                    <p id="preview-req-stok-seri" class="mt-1 text-sm font-bold text-sky-300 leading-snug">Pilih karcis terlebih dahulu</p>
                   </div>
                   <div class="rounded-xl bg-slate-800/80 border border-slate-700 p-3.5">
                     <p class="text-[11px] text-slate-400">Jumlah Diminta</p>
@@ -1470,31 +1485,32 @@
                   </div>
                   <div class="rounded-xl bg-emerald-950/50 border border-emerald-700/40 p-3.5">
                     <p class="text-[11px] text-emerald-300">Estimasi Nilai Retribusi</p>
-                    <p id="preview-req-nominal" class="mt-1 text-xl font-extrabold text-emerald-400 tabular-nums">Rp 0</p>
+                    <p id="preview-req-nominal" class="mt-1 text-lg sm:text-xl font-extrabold text-emerald-400 tabular-nums">Rp 0</p>
                   </div>
                 </div>
               </div>
             </div>
 
             <!-- Form Pengembalian Karcis dari Petugas ke Admin -->
-            <div class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6">
-              <div class="pb-4 mb-4 border-b border-slate-100">
+            <div class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-6 min-w-0">
+              <div class="pb-3.5 mb-4 border-b border-slate-100">
                 <h3 class="text-base font-bold text-slate-900">Pengembalian Karcis</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Pilih karcis yang pernah diminta/diterima sebelumnya beserta jumlah lembar yang dikembalikan</p>
               </div>
 
               <form id="form-user-retur-direct" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end" novalidate>
-                <div class="lg:col-span-5">
+                <div class="lg:col-span-5 min-w-0">
                   <label for="user-retur-batch" class="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Pilih Karcis / Batch <span class="text-rose-600">*</span>
+                    Pilih Karcis yang Dikembalikan <span class="text-rose-600">*</span>
                   </label>
                   <select
                     id="user-retur-batch"
                     required
-                    class="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
+                    class="w-full min-w-0 max-w-full truncate px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
                   ></select>
                 </div>
 
-                <div class="lg:col-span-3">
+                <div class="lg:col-span-3 min-w-0">
                   <label for="user-retur-jumlah-input" class="block text-xs font-semibold text-slate-700 mb-1.5">
                     Jumlah Dikembalikan (Lembar) <span class="text-rose-600">*</span>
                   </label>
@@ -1505,31 +1521,31 @@
                     step="1"
                     required
                     placeholder="25"
-                    class="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
+                    class="w-full min-w-0 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
                   />
                 </div>
 
-                <div class="lg:col-span-4">
+                <div class="lg:col-span-4 min-w-0">
                   <label for="user-retur-catatan-input" class="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Catatan (Opsional)
+                    Keterangan (Opsional)
                   </label>
                   <input
                     id="user-retur-catatan-input"
                     type="text"
-                    placeholder="Contoh: Shift sore"
-                    class="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
+                    placeholder="Keterangan"
+                    class="w-full min-w-0 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition"
                   />
                 </div>
 
-                <div class="lg:col-span-12 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-slate-100">
-                  <span id="preview-user-retur-summary" class="text-xs font-medium text-slate-600"></span>
+                <div class="lg:col-span-12 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-slate-100 min-w-0">
+                  <div id="preview-user-retur-summary" class="text-xs font-medium text-slate-700 bg-amber-50/70 border border-amber-200/80 rounded-xl px-3.5 py-2.5 portal-safe-wrap flex-1"></div>
 
                   <button
                     type="submit"
                     id="btn-submit-user-retur-direct"
-                    class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow-sm transition cursor-pointer shrink-0"
+                    class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow-sm transition cursor-pointer shrink-0 min-h-[42px]"
                   >
-                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
                     </svg>
                     <span>Kembalikan Karcis</span>
@@ -1876,19 +1892,96 @@
           <label for="fac-nama" class="block text-xs font-medium text-slate-700 mb-1.5">Nama Fasilitas *</label>
           <input id="fac-nama" type="text" required placeholder="Contoh: Kolam Renang Anak" class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none" />
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label for="fac-kode" class="block text-xs font-medium text-slate-700 mb-1.5">Kode Seri *</label>
-            <input id="fac-kode" type="text" required maxlength="12" placeholder="Contoh: KRA" class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 font-mono-seri uppercase focus:outline-none" />
-          </div>
-          <div>
-            <label for="fac-tarif" class="block text-xs font-medium text-slate-700 mb-1.5">Tarif Perda (Rp) *</label>
-            <input id="fac-tarif" type="number" min="0" step="100" required placeholder="5000" class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 font-mono-seri focus:outline-none" />
-          </div>
+        <div>
+          <label for="fac-tarif" class="block text-xs font-medium text-slate-700 mb-1.5">Tarif Satuan (Rp) *</label>
+          <input id="fac-tarif" type="number" min="0" step="100" required placeholder="5000" class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 font-mono-seri focus:outline-none" />
         </div>
         <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
           <button type="button" id="btn-cancel-facility-modal" class="px-4 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50">Batal</button>
           <button type="submit" id="btn-submit-facility" class="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-sm">Simpan Fasilitas</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL PENENTUAN FASILITAS & PERSETUJUAN AKUN PETUGAS (ADMIN)
+       ========================================================================== -->
+  <div id="modal-user-facilities" class="no-print hidden fixed inset-0 z-[52] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs modal-backdrop-enter">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[88vh] flex flex-col p-5 sm:p-6 modal-panel-enter">
+      <div class="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-100 shrink-0">
+        <div>
+          <h3 id="modal-user-fac-title" class="text-base sm:text-lg font-bold text-slate-900">Tentukan Fasilitas Akun Petugas</h3>
+          <p id="modal-user-fac-subtitle" class="text-xs text-slate-500 mt-0.5">Pilih fasilitas karcis yang boleh diajukan oleh petugas ini</p>
+        </div>
+        <button type="button" id="btn-close-user-fac-modal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="form-user-facilities" class="mt-4 flex-1 flex flex-col min-h-0 space-y-4" novalidate>
+        <input type="hidden" id="user-fac-uid" />
+        <input type="hidden" id="user-fac-approve-mode" value="false" />
+        <div id="user-fac-checkboxes" class="flex-1 overflow-y-auto space-y-2 pr-1 max-h-72"></div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 shrink-0">
+          <button type="button" id="btn-cancel-user-fac-modal" class="px-4 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Batal
+          </button>
+          <button type="submit" id="btn-submit-user-fac" class="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-sm">
+            Simpan &amp; Aktifkan
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL PENDAFTARAN AKUN PETUGAS LANGSUNG OLEH ADMIN (+ PENENTUAN FASILITAS)
+       ========================================================================== -->
+  <div id="modal-admin-create-user" class="no-print hidden fixed inset-0 z-[52] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs modal-backdrop-enter">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col p-5 sm:p-6 modal-panel-enter">
+      <div class="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-100 shrink-0">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900">Daftarkan Akun Petugas Baru</h3>
+          <p class="text-xs text-slate-500 mt-0.5">Buat akun petugas beserta fasilitas karcis yang ditugaskan sejak awal</p>
+        </div>
+        <button type="button" id="btn-close-admin-create-user" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="form-admin-create-user" class="mt-4 flex-1 overflow-y-auto space-y-3.5 pr-1" novalidate>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label for="admin-new-user-nama" class="block text-xs font-semibold text-slate-700 mb-1">Nama Lengkap Petugas *</label>
+            <input id="admin-new-user-nama" type="text" required placeholder="Contoh: Budi Santoso" class="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none" />
+          </div>
+          <div>
+            <label for="admin-new-user-unit" class="block text-xs font-semibold text-slate-700 mb-1">Unit / Lokasi Tugas *</label>
+            <input id="admin-new-user-unit" type="text" required placeholder="Contoh: Loket Kolam Renang" class="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none" />
+          </div>
+        </div>
+        <div>
+          <label for="admin-new-user-password" class="block text-xs font-semibold text-slate-700 mb-1">Kata Sandi Login *</label>
+          <input id="admin-new-user-password" type="password" required minlength="6" placeholder="Minimal 6 karakter" class="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Fasilitas yang Ditugaskan *</label>
+          <div id="admin-new-user-facilities" class="space-y-2 max-h-48 overflow-y-auto rounded-xl border border-slate-200 p-3 bg-slate-50/50"></div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+          <button type="button" id="btn-cancel-admin-create-user" class="px-4 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Batal
+          </button>
+          <button type="submit" class="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-sm">
+            Simpan Akun Petugas
+          </button>
         </div>
       </form>
     </div>
@@ -1999,6 +2092,6 @@
   </div>
 
   <!-- Main Application Logic (ES6 Module) -->
-  <script type="module" src="./js/app.js?v=1.2.6"></script>
+  <script type="module" src="./js/app.js?v=1.2.7"></script>
 </body>
 </html>

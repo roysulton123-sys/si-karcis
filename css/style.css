@@ -263,20 +263,91 @@ body {
 }
 
 /* ============================================================================
+   OFFICIAL GOVERNMENT REPORT PREVIEW & PRINT (HITAM MURNI & PROPORSIONAL)
+   ============================================================================ */
+.official-dinas-report,
+.official-dinas-report h2,
+.official-dinas-report h3,
+.official-dinas-report p,
+.official-dinas-report span,
+.official-dinas-report th,
+.official-dinas-report td,
+.official-dinas-report strong {
+  color: #000000 !important;
+}
+
+body.pearl-theme .official-dinas-report {
+  background-color: #ffffff !important;
+  border: 1px solid #000000 !important;
+}
+
+.official-dinas-report .dinas-summary-box {
+  background-color: #ffffff !important;
+  border: 1px solid #000000 !important;
+  box-shadow: none !important;
+}
+
+body.pearl-theme .official-dinas-report .overflow-x-auto > table.dinas-table,
+.official-dinas-report table.dinas-table {
+  width: 100%;
+  border-collapse: collapse !important;
+  border: 1.5px solid #000000 !important;
+  background-color: #ffffff !important;
+  table-layout: auto;
+}
+
+body.pearl-theme .official-dinas-report .overflow-x-auto > table.dinas-table thead th,
+.official-dinas-report table.dinas-table thead th {
+  background-color: #f2f2f2 !important;
+  border: 1px solid #000000 !important;
+  color: #000000 !important;
+  font-weight: 700 !important;
+  vertical-align: middle;
+  line-height: 1.35;
+}
+
+body.pearl-theme .official-dinas-report .overflow-x-auto > table.dinas-table tbody td,
+body.pearl-theme .official-dinas-report .overflow-x-auto > table.dinas-table tfoot td,
+.official-dinas-report table.dinas-table tbody td,
+.official-dinas-report table.dinas-table tfoot td {
+  border: 1px solid #000000 !important;
+  color: #000000 !important;
+  background-color: #ffffff !important;
+  vertical-align: middle;
+  line-height: 1.4;
+}
+
+body.pearl-theme .official-dinas-report .overflow-x-auto > table.dinas-table tfoot tr.print-total-row td,
+.official-dinas-report table.dinas-table tfoot tr.print-total-row td {
+  background-color: #f2f2f2 !important;
+  border-top: 1.5px solid #000000 !important;
+  font-weight: 700 !important;
+  color: #000000 !important;
+}
+
+/* Safe wrapping utilities for User Portal so no text overflows cards */
+.portal-safe-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ============================================================================
    OFFICIAL REPORT PRINT STYLES (@media print)
    ============================================================================ */
 @media print {
   @page {
     size: A4 landscape;
-    margin: 12mm 14mm;
+    margin: 10mm 12mm;
   }
 
   html,
   body {
     background: #ffffff !important;
     background-image: none !important;
-    color: #0f172a !important;
-    font-size: 10pt !important;
+    color: #000000 !important;
+    font-size: 9.5pt !important;
     height: auto !important;
     overflow: visible !important;
     margin: 0 !important;
@@ -320,12 +391,13 @@ body {
     display: block !important;
   }
 
-  .print-card-reset {
+  .print-card-reset,
+  body.pearl-theme .official-dinas-report {
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    background: transparent !important;
+    background: #ffffff !important;
   }
 
   /* Ensure desktop table prints even if triggered from narrow viewport */
@@ -338,32 +410,48 @@ body {
     display: none !important;
   }
 
-  table.print-table {
+  table.print-table,
+  .official-dinas-report table.dinas-table {
     width: 100% !important;
     border-collapse: collapse !important;
-    font-size: 8.5pt !important;
+    border: 1.5px solid #000000 !important;
+    font-size: 8.2pt !important;
   }
 
   table.print-table th,
-  table.print-table td {
-    border: 1px solid #334155 !important;
-    padding: 5px 7px !important;
-    color: #0f172a !important;
+  table.print-table td,
+  .official-dinas-report table.dinas-table th,
+  .official-dinas-report table.dinas-table td {
+    border: 1px solid #000000 !important;
+    padding: 5px 6px !important;
+    color: #000000 !important;
   }
 
-  table.print-table thead th {
-    background-color: #f1f5f9 !important;
+  table.print-table thead th,
+  .official-dinas-report table.dinas-table thead th {
+    background-color: #f2f2f2 !important;
+    color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
     font-weight: 700 !important;
   }
 
   table.print-table tfoot td,
-  table.print-table tr.print-total-row td {
-    background-color: #e2e8f0 !important;
+  table.print-table tr.print-total-row td,
+  .official-dinas-report table.dinas-table tfoot td {
+    background-color: #f2f2f2 !important;
+    color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
     font-weight: 700 !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tfoot {
+    display: table-footer-group;
   }
 
   tr {
@@ -375,7 +463,7 @@ body {
     display: grid !important;
     grid-template-columns: 1fr 1fr !important;
     gap: 32px !important;
-    margin-top: 28px !important;
+    margin-top: 24px !important;
     page-break-inside: avoid;
     break-inside: avoid;
   }
