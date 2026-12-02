@@ -1,11 +1,11 @@
-const APP_VERSION = '1.2.5';
-const CACHE_NAME = 'sikarcis-shell-v10';
+const APP_VERSION = '1.2.6';
+const CACHE_NAME = 'sikarcis-shell-v11';
 const PRECACHE_URLS = [
   './',
   './index.html',
   './dashboard.html',
-  './css/style.css?v=1.2.5',
-  './js/app.js?v=1.2.5',
+  './css/style.css?v=1.2.6',
+  './js/app.js?v=1.2.6',
   './js/firebase-config.js',
   './assets/app-icon.png',
   './assets/app-icon-192.png',

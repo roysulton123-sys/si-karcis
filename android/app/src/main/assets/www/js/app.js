@@ -131,13 +131,23 @@ const state = {
 
   // Filter & Pagination States
   filters: {
-    adminReq: { status: 'ALL' },
-    dist: { search: '', facilityId: 'ALL', status: 'ALL', page: 1, perPage: 10 },
+    notifTab: 'ALL',
+    dist: {
+      search: '',
+      facilityId: 'ALL',
+      status: 'ALL',
+      periodMode: 'MONTH',
+      month: String(new Date().getMonth() + 1).padStart(2, '0'),
+      page: 1,
+      perPage: 10
+    },
     stok: { search: '', facilityId: 'ALL', status: 'ALL', page: 1, perPage: 10 },
     fac: { search: '' },
     users: { search: '', status: 'ALL' },
     rep: { type: 'ALL', startDate: '', endDate: '', facilityId: 'ALL', status: 'ALL' },
-    logsSearch: ''
+    logsSearch: '',
+    logsPeriodMode: 'MONTH',
+    logsMonth: String(new Date().getMonth() + 1).padStart(2, '0')
   },
 
   // Chart.js Instances
@@ -281,6 +291,69 @@ export function getTimestampMillis(ts) {
   if (typeof ts.toMillis === 'function') return ts.toMillis();
   if (typeof ts.seconds === 'number') return ts.seconds * 1000;
   return 0;
+}
+
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember'
+];
+
+export function getMonthNameId(monthStr) {
+  const idx = parseInt(String(monthStr || '1'), 10) - 1;
+  return MONTH_NAMES_ID[idx] || String(monthStr || '');
+}
+
+export function getTimestampDateObj(ts) {
+  if (!ts) return null;
+  if (typeof ts.toDate === 'function') {
+    const d = ts.toDate();
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof ts.seconds === 'number') {
+    return new Date(ts.seconds * 1000);
+  }
+  const d = new Date(ts);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+export function getStockDateISO(stockObj) {
+  if (!stockObj) return '';
+  if (stockObj.tanggalMasuk && /^\d{4}-\d{2}-\d{2}$/.test(String(stockObj.tanggalMasuk))) {
+    return String(stockObj.tanggalMasuk);
+  }
+  if (stockObj.tanggal && /^\d{4}-\d{2}-\d{2}$/.test(String(stockObj.tanggal))) {
+    return String(stockObj.tanggal);
+  }
+  const dt = getTimestampDateObj(stockObj.createdAt);
+  if (dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  return `${stockObj.tahun || state.tahun}-01-01`;
+}
+
+export function getLogMonth2Digit(logObj) {
+  const dt = getTimestampDateObj(logObj?.waktu);
+  if (dt) {
+    return String(dt.getMonth() + 1).padStart(2, '0');
+  }
+  return String(new Date().getMonth() + 1).padStart(2, '0');
+}
+
+export function isReturPengajuan(reqObj) {
+  return String(reqObj?.jenisPengajuan || '').toUpperCase() === 'RETUR';
 }
 
 export function escapeHtml(str) {
@@ -1582,8 +1655,8 @@ const VIEW_METADATA = {
     subtitle: 'Ringkasan stok, pengeluaran karcis, dan realisasi retribusi'
   },
   distribusi: {
-    title: 'Permintaan & Pengeluaran',
-    subtitle: 'Setujui permintaan petugas dan catat pengeluaran karcis'
+    title: 'Pengeluaran Karcis',
+    subtitle: 'Catat pengeluaran karcis ke petugas dan rekonsiliasi setoran'
   },
   stok: {
     title: 'Stok Karcis',
@@ -1876,11 +1949,46 @@ function renderAllViews() {
 /**
  * Menampilkan Alert Cepat di Dashboard Admin jika ada Pendaftaran Akun User atau Permintaan Karcis yang Menunggu
  */
+function updateTopbarNotificationBadge() {
+  const pendingReqs = state.requests.filter((r) => r.statusPermintaan === 'Menunggu');
+  const count = pendingReqs.length;
+  const topbarBadge = document.getElementById('topbar-lowstock-badge');
+  const topbarBtn = document.getElementById('btn-topbar-lowstock');
+
+  if (topbarBadge) {
+    if (count > 0) {
+      topbarBadge.textContent = String(count);
+      topbarBadge.classList.remove('hidden');
+    } else {
+      topbarBadge.classList.add('hidden');
+    }
+  }
+  if (topbarBtn) {
+    topbarBtn.classList.toggle('border-rose-300', count > 0);
+    topbarBtn.classList.toggle('bg-rose-50/70', count > 0);
+    topbarBtn.classList.toggle('text-rose-700', count > 0);
+    topbarBtn.classList.toggle('border-slate-200', count === 0);
+    topbarBtn.classList.toggle('text-slate-600', count === 0);
+  }
+}
+
+function openNotificationsModal() {
+  if (!requireAdmin('membuka pemberitahuan admin')) return;
+  renderAdminRequestsQueue();
+  document.getElementById('modal-notifications')?.classList.remove('hidden');
+}
+
 function renderDashboardAlerts() {
   const pendingUsersCount = state.users.filter((u) => u.status === 'pending' && u.role !== 'admin').length;
-  const pendingReqsCount = state.requests.filter((r) => r.statusPermintaan === 'Menunggu').length;
+  const pendingTicketCount = state.requests.filter(
+    (r) => r.statusPermintaan === 'Menunggu' && !isReturPengajuan(r)
+  ).length;
+  const pendingReturCount = state.requests.filter(
+    (r) => r.statusPermintaan === 'Menunggu' && isReturPengajuan(r)
+  ).length;
+  const totalPendingReqs = pendingTicketCount + pendingReturCount;
 
-  // Update Sidebar Badges
+  // Update Sidebar & Topbar Badges
   const userBadge = document.getElementById('nav-badge-pending-users');
   if (userBadge) {
     if (pendingUsersCount > 0) {
@@ -1891,20 +1999,12 @@ function renderDashboardAlerts() {
     }
   }
 
-  const reqBadge = document.getElementById('nav-badge-requests');
-  if (reqBadge) {
-    if (pendingReqsCount > 0) {
-      reqBadge.textContent = String(pendingReqsCount);
-      reqBadge.classList.remove('hidden');
-    } else {
-      reqBadge.classList.add('hidden');
-    }
-  }
+  updateTopbarNotificationBadge();
 
   const alertsContainer = document.getElementById('admin-action-alerts');
   if (!alertsContainer) return;
 
-  if (pendingUsersCount === 0 && pendingReqsCount === 0) {
+  if (pendingUsersCount === 0 && totalPendingReqs === 0) {
     alertsContainer.classList.add('hidden');
     alertsContainer.innerHTML = '';
     return;
@@ -1929,17 +2029,23 @@ function renderDashboardAlerts() {
     `);
   }
 
-  if (pendingReqsCount > 0) {
+  if (totalPendingReqs > 0) {
+    const subParts = [];
+    if (pendingTicketCount > 0) subParts.push(`${pendingTicketCount} ajuan karcis baru`);
+    if (pendingReturCount > 0) subParts.push(`${pendingReturCount} ajuan pengembalian`);
     cards.push(`
       <div class="rounded-2xl bg-blue-50 border border-blue-200 p-4 flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
           <div class="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center shrink-0 font-bold">
-            ${pendingReqsCount}
+            ${totalPendingReqs}
           </div>
-          <h4 class="text-xs sm:text-sm font-semibold text-blue-950">${pendingReqsCount} Permintaan Karcis Menunggu</h4>
+          <div>
+            <h4 class="text-xs sm:text-sm font-semibold text-blue-950">${totalPendingReqs} Pemberitahuan Ajuan Petugas Menunggu</h4>
+            <p class="text-[11px] text-blue-800/80">${escapeHtml(subParts.join(' • '))}</p>
+          </div>
         </div>
-        <button type="button" data-jump-nav="distribusi" class="shrink-0 px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition">
-          Proses &rarr;
+        <button type="button" data-open-notifications="true" class="shrink-0 px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition">
+          Buka Notifikasi &rarr;
         </button>
       </div>
     `);
@@ -1987,19 +2093,18 @@ function renderDashboardKPIs() {
   if (kpiPendapatanLunas) kpiPendapatanLunas.textContent = formatRupiah(totalLunas);
   if (kpiPendapatanBelum) kpiPendapatanBelum.textContent = formatRupiah(totalBelum);
 
-  // Badge notifikasi pada menu Stok Karcis & lonceng topbar jika ada stok terdaftar < 2 bendel (< 200 lembar)
+  // Badge notifikasi pada menu Stok Karcis jika ada stok terdaftar < 2 bendel (< 200 lembar)
   const lowCount = getRegisteredStockSummaries().filter((item) => item.isLow).length;
   const navLowBadge = document.getElementById('nav-badge-lowstock');
-  const topbarLowBadge = document.getElementById('topbar-lowstock-badge');
-  [navLowBadge, topbarLowBadge].forEach((badge) => {
-    if (!badge) return;
+  if (navLowBadge) {
     if (lowCount > 0) {
-      badge.textContent = String(lowCount);
-      badge.classList.remove('hidden');
+      navLowBadge.textContent = String(lowCount);
+      navLowBadge.classList.remove('hidden');
     } else {
-      badge.classList.add('hidden');
+      navLowBadge.classList.add('hidden');
     }
-  });
+  }
+  updateTopbarNotificationBadge();
 }
 
 /* ==========================================================================
@@ -2188,6 +2293,9 @@ const ACTION_LABELS = {
   DISTRIBUSI_KARCIS: 'Karcis Keluar',
   HAPUS_DISTRIBUSI: 'Hapus Pengeluaran',
   RETUR_REKONSILIASI: 'Retur / Setor',
+  AJUAN_RETUR_KARCIS: 'Ajuan Pengembalian',
+  SETUJUI_RETUR_KARCIS: 'Pengembalian Disetujui',
+  TOLAK_RETUR_KARCIS: 'Pengembalian Ditolak',
   PENGAJUAN_KARCIS: 'Permintaan Karcis',
   SETUJUI_PERMINTAAN: 'Permintaan Disetujui',
   TOLAK_PERMINTAAN: 'Permintaan Ditolak',
@@ -2315,14 +2423,45 @@ async function handleDeleteLogs(rawIds) {
 function renderAuditLogsUI() {
   pruneSelectedLogIds();
 
+  const isMonthly = state.filters.logsPeriodMode !== 'YEAR';
+  const targetMonth = state.filters.logsMonth || String(new Date().getMonth() + 1).padStart(2, '0');
+  const periodLogs = isMonthly
+    ? state.logs.filter((l) => getLogMonth2Digit(l) === targetMonth)
+    : state.logs;
+
   const sidebarCount = document.getElementById('sidebar-logs-count');
-  if (sidebarCount) sidebarCount.textContent = formatNumber(state.logs.length);
+  if (sidebarCount) sidebarCount.textContent = formatNumber(periodLogs.length);
+
+  const periodLabel = document.getElementById('logs-period-label');
+  if (periodLabel) {
+    periodLabel.textContent = isMonthly
+      ? `Menampilkan Bulan ${getMonthNameId(targetMonth)} ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`
+      : `Menampilkan 1 Tahun Penuh • TA ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`;
+  }
+
+  const monthSelect = document.getElementById('filter-logs-month');
+  const btnMonth = document.getElementById('btn-logs-mode-month');
+  const btnYear = document.getElementById('btn-logs-mode-year');
+  if (monthSelect) {
+    monthSelect.value = targetMonth;
+    monthSelect.classList.toggle('hidden', !isMonthly);
+  }
+  if (btnMonth && btnYear) {
+    btnMonth.className = isMonthly
+      ? 'px-2.5 py-1 rounded-md bg-blue-700 text-white shadow-2xs transition'
+      : 'px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition';
+    btnYear.className = !isMonthly
+      ? 'px-2.5 py-1 rounded-md bg-blue-700 text-white shadow-2xs transition'
+      : 'px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition';
+  }
 
   const dashList = document.getElementById('dashboard-logs-list');
   if (dashList) {
-    const recent = state.logs.slice(0, 6);
+    const recent = periodLogs.slice(0, 6);
     if (recent.length === 0) {
-      dashList.innerHTML = `<p class="py-6 text-center text-slate-400">Belum ada catatan aktivitas pada TA ${escapeHtml(state.tahun)}.</p>`;
+      dashList.innerHTML = `<p class="py-6 text-center text-slate-400">Belum ada catatan aktivitas pada ${
+        isMonthly ? `Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}` : `TA ${escapeHtml(state.tahun)}`
+      }.</p>`;
     } else {
       dashList.innerHTML = recent
         .map(
@@ -2355,7 +2494,7 @@ function renderAuditLogsUI() {
   const modalBody = document.getElementById('modal-logs-body');
   if (modalBody) {
     const q = state.filters.logsSearch.trim().toLowerCase();
-    const filtered = state.logs.filter((l) => {
+    const filtered = periodLogs.filter((l) => {
       if (!q) return true;
       const friendly = formatActionLabel(l.aksi).toLowerCase();
       const actor = formatActorLabel(l.userEmail).toLowerCase();
@@ -2369,7 +2508,11 @@ function renderAuditLogsUI() {
     });
 
     if (filtered.length === 0) {
-      modalBody.innerHTML = `<p class="py-8 text-center text-slate-400">Tidak ada catatan aktivitas yang cocok.</p>`;
+      modalBody.innerHTML = `<p class="py-8 text-center text-slate-400">${
+        isMonthly
+          ? `Tidak ada riwayat pada Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}. Pilih bulan lain atau klik "1 Tahun Penuh".`
+          : 'Tidak ada catatan aktivitas yang cocok.'
+      }</p>`;
     } else {
       modalBody.innerHTML = filtered
         .map((log) => {
@@ -2861,7 +3004,7 @@ function renderUserPortalView() {
     }
   }
 
-  // 2. Render Tabel Riwayat Pengajuan Permintaan Karcis Saya
+  // 2. Render Tabel Status Pengajuan & Pengembalian Saya
   const reqBody = document.getElementById('user-requests-table-body');
   const reqMobile = document.getElementById('user-requests-mobile-cards');
 
@@ -2869,31 +3012,41 @@ function renderUserPortalView() {
     if (myReqs.length === 0) {
       reqBody.innerHTML = `
         <tr>
-          <td colspan="6" class="py-8 text-center text-slate-400">Belum ada riwayat pengajuan permintaan karcis.</td>
+          <td colspan="6" class="py-8 text-center text-slate-400">Belum ada pengajuan permintaan atau pengembalian karcis.</td>
         </tr>
       `;
-      reqMobile.innerHTML = `<div class="py-6 text-center text-slate-400 text-xs">Belum ada pengajuan permintaan karcis.</div>`;
+      reqMobile.innerHTML = `<div class="py-6 text-center text-slate-400 text-xs">Belum ada pengajuan karcis atau pengembalian.</div>`;
     } else {
       reqBody.innerHTML = myReqs
         .map((r) => {
+          const isRetur = isReturPengajuan(r);
           const bdl = toBendelLembar(r.jumlahDiminta);
+          const typePill = isRetur
+            ? '<span class="inline-block mb-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Pengembalian Karcis</span>'
+            : '<span class="inline-block mb-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">Permintaan Karcis</span>';
+
           let badge = '';
           let infoSeri = '';
           if (r.statusPermintaan === 'Disetujui') {
             badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Disetujui Admin</span>';
-            infoSeri = `<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono-seri font-bold text-xs">${escapeHtml(r.seriDiberikan || '-')}</span>`;
+            infoSeri = `<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono-seri font-bold text-xs">${escapeHtml(r.seriDiberikan || r.seriReturDiajukan || '-')}</span>`;
           } else if (r.statusPermintaan === 'Ditolak') {
             badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">Ditolak</span>';
-            infoSeri = `<span class="text-xs text-rose-600 font-medium">Alasan: ${escapeHtml(r.alasanPenolakan || 'Stok belum tersedia')}</span>`;
+            infoSeri = `<span class="text-xs text-rose-600 font-medium">Alasan: ${escapeHtml(r.alasanPenolakan || 'Ditolak Admin')}</span>`;
           } else {
-            badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">Menunggu Verifikasi</span>';
-            infoSeri = '<span class="text-xs text-slate-400 italic">Menunggu alokasi nomor seri oleh Admin</span>';
+            badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">Menunggu Admin</span>';
+            infoSeri = isRetur
+              ? `<span class="text-xs text-amber-700 font-mono-seri">${escapeHtml(r.seriReturDiajukan || 'Menunggu verifikasi pengembalian')}</span>`
+              : '<span class="text-xs text-slate-400 italic">Menunggu alokasi nomor seri oleh Admin</span>';
           }
 
           return `
             <tr class="hover:bg-slate-50/80 transition">
               <td class="py-3 px-3.5 whitespace-nowrap font-medium text-slate-700">${formatDateShort(r.tanggalPermintaan)}</td>
-              <td class="py-3 px-3.5 font-bold text-slate-900">${escapeHtml(r.jenisFasilitas)}</td>
+              <td class="py-3 px-3.5">
+                ${typePill}
+                <p class="font-bold text-slate-900">${escapeHtml(r.jenisFasilitas)}</p>
+              </td>
               <td class="py-3 px-3.5 tabular-nums">
                 <span class="font-bold text-slate-900">${formatNumber(r.jumlahDiminta)} Lembar</span>
                 <span class="block text-[11px] text-slate-500">(${bdl.shortFormatted})</span>
@@ -2907,10 +3060,15 @@ function renderUserPortalView() {
         .join('');
 
       reqMobile.innerHTML = myReqs
-        .map((r) => `
+        .map((r) => {
+          const isRetur = isReturPengajuan(r);
+          return `
           <div class="rounded-xl border border-slate-200 p-3.5 space-y-1.5 bg-white">
-            <div class="flex items-center justify-between">
-              <span class="font-bold text-slate-900 text-xs">${escapeHtml(r.jenisFasilitas)}</span>
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <span class="text-[10px] font-bold ${isRetur ? 'text-amber-700' : 'text-blue-700'}">${isRetur ? 'Pengembalian' : 'Permintaan'}</span>
+                <p class="font-bold text-slate-900 text-xs">${escapeHtml(r.jenisFasilitas)}</p>
+              </div>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${
                 r.statusPermintaan === 'Disetujui'
                   ? 'bg-emerald-50 text-emerald-700'
@@ -2920,14 +3078,20 @@ function renderUserPortalView() {
               }">${escapeHtml(r.statusPermintaan)}</span>
             </div>
             <p class="text-xs text-slate-600">${formatDateShort(r.tanggalPermintaan)} • <strong>${formatNumber(r.jumlahDiminta)} Lembar</strong></p>
-            <p class="text-[11px] text-slate-500">Tugas: ${escapeHtml(r.catatan || '-')}</p>
+            <p class="text-[11px] text-slate-500">Keterangan: ${escapeHtml(r.catatan || '-')}</p>
             ${
-              r.seriDiberikan
-                ? `<p class="text-xs font-mono-seri font-bold text-blue-700">Seri: ${escapeHtml(r.seriDiberikan)}</p>`
+              r.seriDiberikan || r.seriReturDiajukan
+                ? `<p class="text-xs font-mono-seri font-bold text-blue-700">Seri: ${escapeHtml(r.seriDiberikan || r.seriReturDiajukan)}</p>`
+                : ''
+            }
+            ${
+              r.statusPermintaan === 'Ditolak' && r.alasanPenolakan
+                ? `<p class="text-xs text-rose-600 font-medium">Alasan: ${escapeHtml(r.alasanPenolakan)}</p>`
                 : ''
             }
           </div>
-        `)
+        `;
+        })
         .join('');
     }
   }
@@ -2940,7 +3104,9 @@ function populateUserReturBatchSelect(myDistsArg) {
   const prevVal = selectEl.value;
   const myDists = Array.isArray(myDistsArg) ? myDistsArg : getMyDistributions();
   const returnableDists = myDists.filter(
-    (d) => (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0) > 0 && d.statusSetoran !== 'Lunas Setor'
+    (d) =>
+      (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0) - getPendingReturCountForDist(d.id) > 0 &&
+      d.statusSetoran !== 'Lunas Setor'
   );
 
   selectEl.innerHTML = '';
@@ -2949,7 +3115,10 @@ function populateUserReturBatchSelect(myDistsArg) {
     const grpBatch = document.createElement('optgroup');
     grpBatch.label = 'Batch Karcis Diterima (Sesuai Nomor Seri)';
     returnableDists.forEach((d) => {
-      const sisa = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
+      const sisa = Math.max(
+        0,
+        (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0) - getPendingReturCountForDist(d.id)
+      );
       const opt = document.createElement('option');
       opt.value = `dist:${d.id}`;
       opt.textContent = `${d.jenisFasilitas} • ${d.seriKeluar} (Tersisa ${formatNumber(sisa)} Lembar)`;
@@ -2994,11 +3163,14 @@ function updateUserDirectReturPreview() {
       return;
     }
     const prevRetur = Number(distObj.jumlahRetur) || 0;
-    const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur);
+    const pendingRetur = getPendingReturCountForDist(distObj.id);
+    const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur - pendingRetur);
     jmlInput.max = String(maxCanReturn);
 
     if (jml <= 0) {
-      summaryEl.innerHTML = `Sisa: <strong>${formatNumber(maxCanReturn)} Lembar</strong> (${escapeHtml(distObj.seriKeluar)})`;
+      summaryEl.innerHTML = `Sisa dapat diajukan: <strong>${formatNumber(maxCanReturn)} Lembar</strong> (${escapeHtml(distObj.seriKeluar)})${
+        pendingRetur > 0 ? ` • Menunggu Admin: ${formatNumber(pendingRetur)} Lbr` : ''
+      }`;
       return;
     }
     const effectiveAdd = Math.min(maxCanReturn, jml);
@@ -3018,6 +3190,124 @@ function updateUserDirectReturPreview() {
   } else {
     summaryEl.textContent = '';
   }
+}
+
+function getPendingReturCountForDist(distId) {
+  if (!distId) return 0;
+  return state.requests
+    .filter(
+      (r) =>
+        isReturPengajuan(r) &&
+        r.statusPermintaan === 'Menunggu' &&
+        r.distribusiId === distId
+    )
+    .reduce((sum, r) => sum + (Number(r.jumlahDiminta) || 0), 0);
+}
+
+async function submitPetugasReturPengajuan({
+  returMode,
+  distObj = null,
+  facObj = null,
+  lembar,
+  catatan = ''
+}) {
+  const namaPetugas = state.currentUser.nama || state.currentUser.email || 'Petugas';
+  const unitPetugas = state.currentUser.unitTugas || 'Petugas Lapangan';
+
+  let facilityId = '';
+  let jenisFasilitas = '';
+  let tarifSatuan = 0;
+  let distribusiId = '';
+  let seriKeluarAsal = '';
+  let seriReturDiajukan = '';
+
+  if (returMode === 'dist' && distObj) {
+    const prevRetur = Number(distObj.jumlahRetur) || 0;
+    const pendingRetur = getPendingReturCountForDist(distObj.id);
+    const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur - pendingRetur);
+    if (lembar > maxCanReturn) {
+      showToast(
+        'warning',
+        'Melebihi Sisa Karcis',
+        pendingRetur > 0
+          ? `Maksimal ${formatNumber(maxCanReturn)} lembar (ada ${formatNumber(pendingRetur)} lembar yang sedang menunggu persetujuan Admin).`
+          : `Jumlah pengembalian maksimal untuk batch ini adalah ${formatNumber(maxCanReturn)} lembar.`
+      );
+      return false;
+    }
+
+    const parsed = parseSeriRange(distObj.seriKeluar);
+    const kodeHuruf = parsed?.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
+    const totalAfterApprove = prevRetur + pendingRetur + lembar;
+    const thisStart = parsed ? parsed.end - totalAfterApprove + 1 : 1;
+    const thisEnd = parsed ? parsed.end - (prevRetur + pendingRetur) : lembar;
+
+    facilityId = distObj.facilityId || '';
+    jenisFasilitas = distObj.jenisFasilitas || '';
+    tarifSatuan = Number(distObj.tarifSatuan) || 0;
+    distribusiId = distObj.id;
+    seriKeluarAsal = distObj.seriKeluar || '';
+    seriReturDiajukan = parsed ? formatSeriRange(kodeHuruf, thisStart, thisEnd) : `${formatNumber(lembar)} Lembar`;
+  } else if (returMode === 'fac' && facObj) {
+    const kodeHuruf = String(facObj.kodeDefault || suggestKodeFromFacilityName(facObj.namaFasilitas)).toUpperCase();
+    facilityId = facObj.id;
+    jenisFasilitas = facObj.namaFasilitas;
+    tarifSatuan = Number(facObj.tarifSatuan) || 0;
+    seriReturDiajukan = `${kodeHuruf} (${formatNumber(lembar)} Lembar)`;
+  } else {
+    return false;
+  }
+
+  const payload = {
+    tahun: String(state.tahun),
+    jenisPengajuan: 'RETUR',
+    returMode,
+    tanggalPermintaan: getTodayISO(),
+    facilityId,
+    jenisFasilitas,
+    tarifSatuan,
+    jumlahDiminta: lembar,
+    catatan: catatan || `Ajuan pengembalian ${formatNumber(lembar)} lembar oleh ${namaPetugas}`,
+    userUid: state.currentUser.uid || '',
+    userEmail: state.currentUser.email || '',
+    namaPemohon: namaPetugas,
+    unitTugas: unitPetugas,
+    statusPermintaan: 'Menunggu',
+    seriKeluarAsal,
+    seriReturDiajukan,
+    seriDiberikan: '',
+    alasanPenolakan: '',
+    distribusiId
+  };
+
+  if (state.mode === 'cloud') {
+    await addDoc(collection(db, COL_REQUESTS), {
+      ...payload,
+      createdAt: serverTimestamp()
+    });
+  } else {
+    const reqs = readLocalArray(LS_REQUESTS_KEY);
+    reqs.unshift({
+      id: generateId('req_ret'),
+      ...payload,
+      createdAt: new Date().toISOString()
+    });
+    writeLocalArray(LS_REQUESTS_KEY, reqs);
+    refreshLocalState();
+  }
+
+  await logActivity(
+    'AJUAN_RETUR_KARCIS',
+    `Petugas ${namaPetugas} mengajukan pengembalian ${formatNumber(lembar)} lembar karcis ${jenisFasilitas} (${seriReturDiajukan}) kepada Admin.`
+  );
+  notifyCrossTabSync('requests');
+
+  showToast(
+    'success',
+    'Ajuan Pengembalian Terkirim',
+    `Pengajuan pengembalian ${formatNumber(lembar)} lembar karcis ${jenisFasilitas} telah dikirim ke notifikasi Admin.`
+  );
+  return true;
 }
 
 async function handleUserDirectReturSubmit(e) {
@@ -3041,10 +3331,8 @@ async function handleUserDirectReturSubmit(e) {
     return;
   }
 
-  const namaPetugas = state.currentUser.nama || state.currentUser.email || 'Petugas';
-  const unitPetugas = state.currentUser.unitTugas || 'Petugas Lapangan';
-
   try {
+    let submitted = false;
     if (val.startsWith('dist:')) {
       const distId = val.slice(5);
       const distObj = state.distributions.find((d) => d.id === distId);
@@ -3052,256 +3340,35 @@ async function handleUserDirectReturSubmit(e) {
         showToast('error', 'Data Tidak Ditemukan', 'Batch distribusi karcis tidak ditemukan.');
         return;
       }
-
-      const prevRetur = Number(distObj.jumlahRetur) || 0;
-      const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur);
-      if (lembar > maxCanReturn) {
-        showToast(
-          'warning',
-          'Melebihi Sisa Karcis',
-          `Jumlah pengembalian maksimal untuk batch ini adalah ${formatNumber(maxCanReturn)} lembar.`
-        );
-        return;
-      }
-
-      const newTotalRetur = prevRetur + lembar;
-      const calc = calculateReturBreakdown(distObj, newTotalRetur);
-      const parsed = parseSeriRange(distObj.seriKeluar);
-      const thisReturnStart = parsed ? parsed.end - newTotalRetur + 1 : 1;
-      const thisReturnEnd = parsed ? parsed.end - prevRetur : lembar;
-      const kodeHuruf = calc.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
-      const finalCatatan = catatan || distObj.catatan || `Pengembalian ${lembar} lembar oleh ${namaPetugas}`;
-
-      if (state.mode === 'cloud') {
-        await runTransaction(db, async (tx) => {
-          const distRef = doc(db, COL_DISTRIBUSI, distObj.id);
-          const distSnap = await tx.get(distRef);
-          if (!distSnap.exists()) throw new Error('Data distribusi tidak ditemukan.');
-
-          const parentRef = distObj.stockId ? doc(db, COL_STOCK, distObj.stockId) : null;
-          const parentSnap = parentRef ? await tx.get(parentRef) : null;
-
-          if (
-            parentSnap &&
-            parentSnap.exists() &&
-            thisReturnEnd + 1 === Number(parentSnap.data().angkaSisaMulai)
-          ) {
-            const pData = parentSnap.data();
-            tx.update(parentRef, {
-              sisaStok: Number(pData.sisaStok) + lembar,
-              angkaSisaMulai: thisReturnStart
-            });
-          } else {
-            const newReturStockRef = doc(collection(db, COL_STOCK));
-            tx.set(newReturStockRef, {
-              tahun: String(state.tahun),
-              facilityId: distObj.facilityId,
-              jenisFasilitas: distObj.jenisFasilitas,
-              tarifSatuan: Number(distObj.tarifSatuan) || 0,
-              kodeHuruf,
-              angkaMulai: thisReturnStart,
-              angkaSampai: thisReturnEnd,
-              totalAwal: lembar,
-              sisaStok: lembar,
-              angkaSisaMulai: thisReturnStart,
-              isReturBatch: true,
-              createdAt: serverTimestamp()
-            });
-          }
-
-          tx.update(distRef, {
-            jumlahTerjual: calc.jumlahTerjual,
-            jumlahRetur: calc.jumlahRetur,
-            totalNominal: calc.totalNominal,
-            seriTerjual: calc.seriTerjual,
-            seriRetur: calc.seriRetur,
-            catatan: finalCatatan
-          });
-        });
-      } else {
-        const stocks = readLocalArray(LS_STOCK_KEY);
-        const pIdx = stocks.findIndex((s) => s.id === distObj.stockId);
-        if (pIdx !== -1 && thisReturnEnd + 1 === Number(stocks[pIdx].angkaSisaMulai)) {
-          stocks[pIdx].sisaStok = Number(stocks[pIdx].sisaStok) + lembar;
-          stocks[pIdx].angkaSisaMulai = thisReturnStart;
-        } else {
-          stocks.unshift({
-            id: generateId('stk_ret'),
-            tahun: String(state.tahun),
-            facilityId: distObj.facilityId,
-            jenisFasilitas: distObj.jenisFasilitas,
-            tarifSatuan: Number(distObj.tarifSatuan) || 0,
-            kodeHuruf,
-            angkaMulai: thisReturnStart,
-            angkaSampai: thisReturnEnd,
-            totalAwal: lembar,
-            sisaStok: lembar,
-            angkaSisaMulai: thisReturnStart,
-            isReturBatch: true,
-            createdAt: new Date().toISOString()
-          });
-        }
-        writeLocalArray(LS_STOCK_KEY, stocks);
-
-        const dists = readLocalArray(LS_DISTRIBUSI_KEY);
-        const dIdx = dists.findIndex((d) => d.id === distObj.id);
-        if (dIdx !== -1) {
-          dists[dIdx].jumlahTerjual = calc.jumlahTerjual;
-          dists[dIdx].jumlahRetur = calc.jumlahRetur;
-          dists[dIdx].totalNominal = calc.totalNominal;
-          dists[dIdx].seriTerjual = calc.seriTerjual;
-          dists[dIdx].seriRetur = calc.seriRetur;
-          dists[dIdx].catatan = finalCatatan;
-          writeLocalArray(LS_DISTRIBUSI_KEY, dists);
-        }
-        refreshLocalState();
-      }
-
-      await logActivity(
-        'RETUR_SERI_KARCIS',
-        `Petugas ${namaPetugas} mengembalikan ${formatNumber(lembar)} lembar karcis ${distObj.jenisFasilitas} (${formatSeriRange(kodeHuruf, thisReturnStart, thisReturnEnd)}) ke Admin.`
-      );
-
-      if (jmlInput) jmlInput.value = '';
-      if (catatanInput) catatanInput.value = '';
-      updateUserDirectReturPreview();
-
-      showToast(
-        'success',
-        'Pengembalian Karcis Berhasil',
-        `${formatNumber(lembar)} lembar karcis ${distObj.jenisFasilitas} berhasil dikembalikan ke Gudang Stok Admin.`
-      );
-      return;
-    }
-
-    if (val.startsWith('fac:')) {
+      submitted = await submitPetugasReturPengajuan({
+        returMode: 'dist',
+        distObj,
+        lembar,
+        catatan
+      });
+    } else if (val.startsWith('fac:')) {
       const facId = val.slice(4);
       const fac = state.facilities.find((f) => f.id === facId);
       if (!fac) {
         showToast('error', 'Fasilitas Tidak Ditemukan', 'Pilih jenis fasilitas karcis yang valid.');
         return;
       }
+      submitted = await submitPetugasReturPengajuan({
+        returMode: 'fac',
+        facObj: fac,
+        lembar,
+        catatan
+      });
+    }
 
-      const kodeHuruf = String(fac.kodeDefault || suggestKodeFromFacilityName(fac.namaFasilitas)).toUpperCase();
-      const sameFacStocks = state.stocks.filter(
-        (s) =>
-          s.facilityId === fac.id ||
-          normalizeFacilityKey(s.jenisFasilitas) === normalizeFacilityKey(fac.namaFasilitas)
-      );
-      const maxEnd = sameFacStocks.reduce((mx, s) => Math.max(mx, Number(s.angkaSampai) || 0), 0);
-      const returnStart = maxEnd + 1;
-      const returnEnd = returnStart + lembar - 1;
-      const seriReturRange = formatSeriRange(kodeHuruf, returnStart, returnEnd);
-      const penerimaStr = `${namaPetugas} (${unitPetugas})`;
-      const finalCatatan = catatan || `Pengembalian langsung ${lembar} lembar oleh petugas ke Admin`;
-
-      if (state.mode === 'cloud') {
-        const batch = writeBatch(db);
-        const newStockRef = doc(collection(db, COL_STOCK));
-        batch.set(newStockRef, {
-          tahun: String(state.tahun),
-          facilityId: fac.id,
-          jenisFasilitas: fac.namaFasilitas,
-          tarifSatuan: Number(fac.tarifSatuan) || 0,
-          kodeHuruf,
-          angkaMulai: returnStart,
-          angkaSampai: returnEnd,
-          totalAwal: lembar,
-          sisaStok: lembar,
-          angkaSisaMulai: returnStart,
-          isReturBatch: true,
-          createdAt: serverTimestamp()
-        });
-
-        const newDistRef = doc(collection(db, COL_DISTRIBUSI));
-        batch.set(newDistRef, {
-          tahun: String(state.tahun),
-          stockId: newStockRef.id,
-          facilityId: fac.id,
-          tanggal: getTodayISO(),
-          jenisFasilitas: fac.namaFasilitas,
-          tarifSatuan: Number(fac.tarifSatuan) || 0,
-          penerima: penerimaStr,
-          userUid: state.currentUser.uid || '',
-          userEmail: state.currentUser.email || '',
-          jumlahKeluar: lembar,
-          jumlahTerjual: 0,
-          jumlahRetur: lembar,
-          totalNominal: 0,
-          seriKeluar: seriReturRange,
-          seriTerjual: 'Habis Diretur (0 Terjual)',
-          seriRetur: seriReturRange,
-          statusSetoran: 'Lunas Setor',
-          catatan: finalCatatan,
-          createdAt: serverTimestamp()
-        });
-
-        await batch.commit();
-      } else {
-        const newStockId = generateId('stk_ret');
-        const stocks = readLocalArray(LS_STOCK_KEY);
-        stocks.unshift({
-          id: newStockId,
-          tahun: String(state.tahun),
-          facilityId: fac.id,
-          jenisFasilitas: fac.namaFasilitas,
-          tarifSatuan: Number(fac.tarifSatuan) || 0,
-          kodeHuruf,
-          angkaMulai: returnStart,
-          angkaSampai: returnEnd,
-          totalAwal: lembar,
-          sisaStok: lembar,
-          angkaSisaMulai: returnStart,
-          isReturBatch: true,
-          createdAt: new Date().toISOString()
-        });
-        writeLocalArray(LS_STOCK_KEY, stocks);
-
-        const dists = readLocalArray(LS_DISTRIBUSI_KEY);
-        dists.unshift({
-          id: generateId('dist'),
-          tahun: String(state.tahun),
-          stockId: newStockId,
-          facilityId: fac.id,
-          tanggal: getTodayISO(),
-          jenisFasilitas: fac.namaFasilitas,
-          tarifSatuan: Number(fac.tarifSatuan) || 0,
-          penerima: penerimaStr,
-          userUid: state.currentUser.uid || '',
-          userEmail: state.currentUser.email || '',
-          jumlahKeluar: lembar,
-          jumlahTerjual: 0,
-          jumlahRetur: lembar,
-          totalNominal: 0,
-          seriKeluar: seriReturRange,
-          seriTerjual: 'Habis Diretur (0 Terjual)',
-          seriRetur: seriReturRange,
-          statusSetoran: 'Lunas Setor',
-          catatan: finalCatatan,
-          createdAt: new Date().toISOString()
-        });
-        writeLocalArray(LS_DISTRIBUSI_KEY, dists);
-        refreshLocalState();
-      }
-
-      await logActivity(
-        'RETUR_SERI_KARCIS',
-        `Petugas ${namaPetugas} mengembalikan langsung ${formatNumber(lembar)} lembar karcis ${fac.namaFasilitas} (${seriReturRange}) ke Admin.`
-      );
-
+    if (submitted) {
       if (jmlInput) jmlInput.value = '';
       if (catatanInput) catatanInput.value = '';
       updateUserDirectReturPreview();
-
-      showToast(
-        'success',
-        'Pengembalian Karcis Berhasil',
-        `${formatNumber(lembar)} lembar karcis ${fac.namaFasilitas} (${seriReturRange}) telah masuk ke Gudang Stok Admin.`
-      );
     }
   } catch (err) {
-    console.error('Gagal memproses pengembalian karcis petugas:', err);
-    showToast('error', 'Gagal Mengembalikan Karcis', err.message || 'Terjadi kesalahan saat menyimpan pengembalian.');
+    console.error('Gagal mengirim ajuan pengembalian karcis petugas:', err);
+    showToast('error', 'Gagal Mengirim Ajuan Pengembalian', err.message || 'Terjadi kesalahan saat menyimpan pengajuan pengembalian.');
   }
 }
 
@@ -3395,114 +3462,110 @@ async function handleUserRequestSubmit(e) {
    ========================================================================== */
 
 function renderAdminRequestsQueue() {
-  const tbody = document.getElementById('admin-requests-table-body');
-  const mobileCards = document.getElementById('admin-requests-mobile-cards');
-  const pendingPill = document.getElementById('admin-req-pending-pill');
+  updateTopbarNotificationBadge();
 
-  const pendingCount = state.requests.filter((r) => r.statusPermintaan === 'Menunggu').length;
-  if (pendingPill) {
-    pendingPill.textContent = `${pendingCount} Menunggu`;
-  }
+  const listBody = document.getElementById('notifications-list-body');
+  const pendingPill = document.getElementById('notif-modal-pending-pill');
+  const countAllEl = document.getElementById('notif-count-all');
+  const countReqEl = document.getElementById('notif-count-req');
+  const countReturEl = document.getElementById('notif-count-retur');
 
-  if (!tbody || !mobileCards) return;
+  const pendingAll = state.requests
+    .filter((r) => r.statusPermintaan === 'Menunggu')
+    .slice()
+    .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
 
-  const statusFilter = state.filters.adminReq.status || 'ALL';
-  const filtered = state.requests.filter((r) => {
-    if (statusFilter !== 'ALL' && r.statusPermintaan !== statusFilter) return false;
-    return true;
+  const pendingReqList = pendingAll.filter((r) => !isReturPengajuan(r));
+  const pendingReturList = pendingAll.filter((r) => isReturPengajuan(r));
+
+  if (pendingPill) pendingPill.textContent = `${pendingAll.length} Baru`;
+  if (countAllEl) countAllEl.textContent = String(pendingAll.length);
+  if (countReqEl) countReqEl.textContent = String(pendingReqList.length);
+  if (countReturEl) countReturEl.textContent = String(pendingReturList.length);
+
+  const tab = state.filters.notifTab || 'ALL';
+  const tabBtns = [
+    ['btn-notif-tab-all', 'ALL'],
+    ['btn-notif-tab-req', 'PERMINTAAN'],
+    ['btn-notif-tab-retur', 'RETUR']
+  ];
+  tabBtns.forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className =
+      tab === key
+        ? 'px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-700 text-white shadow-2xs transition'
+        : 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
   });
 
-  if (filtered.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="7" class="py-8 text-center text-slate-400">
-          Tidak ada antrean permintaan karcis dari petugas yang sesuai filter.
-        </td>
-      </tr>
+  if (!listBody) return;
+
+  const displayed =
+    tab === 'PERMINTAAN'
+      ? pendingReqList
+      : tab === 'RETUR'
+      ? pendingReturList
+      : pendingAll;
+
+  if (displayed.length === 0) {
+    listBody.innerHTML = `
+      <div class="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
+        <p class="text-sm font-semibold text-slate-700">Belum Ada Pemberitahuan Baru</p>
+        <p class="text-xs text-slate-500 mt-1">Ajuan karcis baru atau ajuan pengembalian karcis dari petugas akan tampil di sini.</p>
+      </div>
     `;
-    mobileCards.innerHTML = `<div class="py-6 text-center text-slate-400 text-xs">Tidak ada data permintaan karcis.</div>`;
     return;
   }
 
-  tbody.innerHTML = filtered
+  listBody.innerHTML = displayed
     .map((r) => {
+      const isRetur = isReturPengajuan(r);
       const bdl = toBendelLembar(r.jumlahDiminta);
-      let badge = '';
-      let actions = '';
-      let infoCol = escapeHtml(r.catatan || '-');
+      const badgeHtml = isRetur
+        ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">Ajuan Pengembalian Karcis</span>'
+        : '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800 border border-blue-200">Ajuan Karcis Baru</span>';
 
-      if (r.statusPermintaan === 'Menunggu') {
-        badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">Menunggu</span>';
-        actions = `
-          <div class="inline-flex items-center gap-1.5">
-            <button type="button" data-req-approve="${escapeHtml(r.id)}" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
-              Setujui &amp; Seri
-            </button>
-            <button type="button" data-req-reject="${escapeHtml(r.id)}" class="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition">
+      const approveBtn = isRetur
+        ? `<button type="button" data-retur-req-approve="${escapeHtml(r.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
+             Setujui Pengembalian
+           </button>`
+        : `<button type="button" data-req-approve="${escapeHtml(r.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
+             Setujui &amp; Seri
+           </button>`;
+
+      return `
+        <div class="rounded-xl border ${isRetur ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'} p-4 space-y-2.5 shadow-2xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            ${badgeHtml}
+            <span class="text-[11px] font-mono-seri text-slate-500">${formatDateShort(r.tanggalPermintaan)}</span>
+          </div>
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div>
+              <p class="text-sm font-bold text-slate-900">${escapeHtml(r.namaPemohon)}</p>
+              <p class="text-xs text-slate-500">${escapeHtml(r.unitTugas || formatActorLabel(r.userEmail) || 'Petugas')}</p>
+            </div>
+            <div class="sm:text-right">
+              <p class="text-xs font-bold text-slate-900">${escapeHtml(r.jenisFasilitas)}</p>
+              <p class="text-xs font-extrabold ${isRetur ? 'text-amber-800' : 'text-blue-700'} tabular-nums">
+                ${isRetur ? 'Dikembalikan' : 'Diminta'}: ${formatNumber(r.jumlahDiminta)} Lbr (${bdl.shortFormatted})
+              </p>
+            </div>
+          </div>
+          ${
+            isRetur && r.seriReturDiajukan
+              ? `<p class="text-xs font-mono-seri text-amber-900 bg-amber-100/70 border border-amber-200 rounded-lg px-2.5 py-1">Seri Diretur: <strong>${escapeHtml(r.seriReturDiajukan)}</strong></p>`
+              : ''
+          }
+          <p class="text-xs text-slate-600">Keterangan: <span class="font-medium text-slate-800">${escapeHtml(r.catatan || '-')}</span></p>
+          <div class="pt-2 border-t border-slate-200/70 flex items-center justify-end gap-2">
+            ${approveBtn}
+            <button type="button" data-req-reject="${escapeHtml(r.id)}" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition">
               Tolak
             </button>
           </div>
-        `;
-      } else if (r.statusPermintaan === 'Disetujui') {
-        badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Disetujui</span>';
-        infoCol = `<span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 font-mono-seri font-semibold text-xs">${escapeHtml(r.seriDiberikan || '-')}</span>`;
-        actions = `<span class="text-[11px] text-emerald-700 font-medium">Sudah diproses</span>`;
-      } else {
-        badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Ditolak</span>';
-        infoCol = `<span class="text-xs text-rose-600">${escapeHtml(r.alasanPenolakan || '-')}</span>`;
-        actions = `<span class="text-[11px] text-slate-400">Ditolak</span>`;
-      }
-
-      return `
-        <tr class="hover:bg-slate-50/80 transition">
-          <td class="py-3 px-3.5 whitespace-nowrap font-medium text-slate-700">${formatDateShort(r.tanggalPermintaan)}</td>
-          <td class="py-3 px-3.5">
-            <p class="font-semibold text-slate-900">${escapeHtml(r.namaPemohon)}</p>
-            <p class="text-[11px] text-slate-500">${escapeHtml(r.unitTugas || formatActorLabel(r.userEmail) || '')}</p>
-          </td>
-          <td class="py-3 px-3.5">
-            <p class="font-medium text-slate-800">${escapeHtml(r.jenisFasilitas)}</p>
-            <p class="text-[11px] text-slate-500">${formatRupiah(r.tarifSatuan)} / lbr</p>
-          </td>
-          <td class="py-3 px-3.5 tabular-nums">
-            <span class="font-bold text-slate-900">${formatNumber(r.jumlahDiminta)} Lbr</span>
-            <span class="block text-[11px] text-slate-500">${bdl.shortFormatted}</span>
-          </td>
-          <td class="py-3 px-3.5">${infoCol}</td>
-          <td class="py-3 px-3.5 text-center">${badge}</td>
-          <td class="py-3 px-3.5 text-right">${actions}</td>
-        </tr>
+        </div>
       `;
     })
-    .join('');
-
-  mobileCards.innerHTML = filtered
-    .map((r) => `
-      <div class="rounded-xl border border-slate-200 p-4 space-y-2 bg-white">
-        <div class="flex items-start justify-between">
-          <div>
-            <p class="font-semibold text-slate-900 text-sm">${escapeHtml(r.namaPemohon)}</p>
-            <p class="text-xs text-slate-500">${escapeHtml(r.jenisFasilitas)} • <strong>${formatNumber(r.jumlahDiminta)} Lbr</strong></p>
-          </div>
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-            r.statusPermintaan === 'Disetujui'
-              ? 'bg-emerald-50 text-emerald-700'
-              : r.statusPermintaan === 'Ditolak'
-              ? 'bg-rose-50 text-rose-700'
-              : 'bg-amber-100 text-amber-800'
-          }">${escapeHtml(r.statusPermintaan)}</span>
-        </div>
-        <p class="text-xs text-slate-600">Catatan: ${escapeHtml(r.catatan || '-')}</p>
-        ${
-          r.statusPermintaan === 'Menunggu'
-            ? `<div class="pt-2 border-t border-slate-100 flex justify-end gap-2">
-                <button type="button" data-req-approve="${escapeHtml(r.id)}" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Setujui</button>
-                <button type="button" data-req-reject="${escapeHtml(r.id)}" class="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold">Tolak</button>
-              </div>`
-            : ''
-        }
-      </div>
-    `)
     .join('');
 }
 
@@ -3750,16 +3813,335 @@ async function handleApproveRequestSubmit(e) {
   }
 }
 
+async function handleApproveReturRequest(reqId) {
+  if (!requireAdmin('menyetujui pengembalian karcis')) return;
+  const reqObj = state.requests.find((r) => r.id === reqId);
+  if (!reqObj || !isReturPengajuan(reqObj)) return;
+
+  const lembar = Number(reqObj.jumlahDiminta) || 0;
+  if (lembar <= 0) return;
+
+  const confirmed = await showConfirmModal({
+    title: 'Setujui Pengembalian Karcis?',
+    message: `Pengembalian ${formatNumber(lembar)} lembar karcis ${reqObj.jenisFasilitas} (${
+      reqObj.seriReturDiajukan || '-'
+    }) dari ${reqObj.namaPemohon} akan dikembalikan ke Stok Karcis.`,
+    confirmText: 'Ya, Setujui Pengembalian',
+    variant: 'primary'
+  });
+  if (!confirmed) return;
+
+  try {
+    let finalSeriRetur = reqObj.seriReturDiajukan || `${formatNumber(lembar)} Lembar`;
+
+    if (reqObj.returMode === 'fac' || !reqObj.distribusiId) {
+      const fac =
+        state.facilities.find((f) => f.id === reqObj.facilityId) || {
+          id: reqObj.facilityId || generateId('fac_ref'),
+          namaFasilitas: reqObj.jenisFasilitas,
+          tarifSatuan: Number(reqObj.tarifSatuan) || 0,
+          kodeDefault: suggestKodeFromFacilityName(reqObj.jenisFasilitas)
+        };
+      const kodeHuruf = String(
+        fac.kodeDefault || suggestKodeFromFacilityName(fac.namaFasilitas)
+      ).toUpperCase();
+      const sameFacStocks = state.stocks.filter(
+        (s) =>
+          s.facilityId === fac.id ||
+          normalizeFacilityKey(s.jenisFasilitas) === normalizeFacilityKey(fac.namaFasilitas)
+      );
+      const maxEnd = sameFacStocks.reduce((mx, s) => Math.max(mx, Number(s.angkaSampai) || 0), 0);
+      const returnStart = maxEnd + 1;
+      const returnEnd = returnStart + lembar - 1;
+      finalSeriRetur = formatSeriRange(kodeHuruf, returnStart, returnEnd);
+      const penerimaStr = `${reqObj.namaPemohon}${reqObj.unitTugas ? ` (${reqObj.unitTugas})` : ''}`;
+      const finalCatatan = reqObj.catatan || `Pengembalian ${lembar} lembar disetujui Admin`;
+
+      if (state.mode === 'cloud') {
+        const batch = writeBatch(db);
+        const newStockRef = doc(collection(db, COL_STOCK));
+        batch.set(newStockRef, {
+          tahun: String(state.tahun),
+          facilityId: fac.id,
+          jenisFasilitas: fac.namaFasilitas,
+          tarifSatuan: Number(fac.tarifSatuan) || 0,
+          kodeHuruf,
+          angkaMulai: returnStart,
+          angkaSampai: returnEnd,
+          totalAwal: lembar,
+          sisaStok: lembar,
+          angkaSisaMulai: returnStart,
+          isReturBatch: true,
+          tanggalMasuk: getTodayISO(),
+          createdAt: serverTimestamp()
+        });
+
+        const newDistRef = doc(collection(db, COL_DISTRIBUSI));
+        batch.set(newDistRef, {
+          tahun: String(state.tahun),
+          stockId: newStockRef.id,
+          facilityId: fac.id,
+          tanggal: reqObj.tanggalPermintaan || getTodayISO(),
+          jenisFasilitas: fac.namaFasilitas,
+          tarifSatuan: Number(fac.tarifSatuan) || 0,
+          penerima: penerimaStr,
+          userUid: reqObj.userUid || '',
+          userEmail: reqObj.userEmail || '',
+          jumlahKeluar: lembar,
+          jumlahTerjual: 0,
+          jumlahRetur: lembar,
+          totalNominal: 0,
+          seriKeluar: finalSeriRetur,
+          seriTerjual: 'Habis Diretur (0 Terjual)',
+          seriRetur: finalSeriRetur,
+          statusSetoran: 'Lunas Setor',
+          catatan: finalCatatan,
+          createdAt: serverTimestamp()
+        });
+
+        batch.update(doc(db, COL_REQUESTS, reqObj.id), {
+          statusPermintaan: 'Disetujui',
+          seriDiberikan: finalSeriRetur,
+          distribusiId: newDistRef.id,
+          approvedBy: state.currentUser.email,
+          approvedAt: serverTimestamp()
+        });
+
+        await batch.commit();
+      } else {
+        const newStockId = generateId('stk_ret');
+        const stocks = readLocalArray(LS_STOCK_KEY);
+        stocks.unshift({
+          id: newStockId,
+          tahun: String(state.tahun),
+          facilityId: fac.id,
+          jenisFasilitas: fac.namaFasilitas,
+          tarifSatuan: Number(fac.tarifSatuan) || 0,
+          kodeHuruf,
+          angkaMulai: returnStart,
+          angkaSampai: returnEnd,
+          totalAwal: lembar,
+          sisaStok: lembar,
+          angkaSisaMulai: returnStart,
+          isReturBatch: true,
+          tanggalMasuk: getTodayISO(),
+          createdAt: new Date().toISOString()
+        });
+        writeLocalArray(LS_STOCK_KEY, stocks);
+
+        const newDistId = generateId('dist');
+        const dists = readLocalArray(LS_DISTRIBUSI_KEY);
+        dists.unshift({
+          id: newDistId,
+          tahun: String(state.tahun),
+          stockId: newStockId,
+          facilityId: fac.id,
+          tanggal: reqObj.tanggalPermintaan || getTodayISO(),
+          jenisFasilitas: fac.namaFasilitas,
+          tarifSatuan: Number(fac.tarifSatuan) || 0,
+          penerima: penerimaStr,
+          userUid: reqObj.userUid || '',
+          userEmail: reqObj.userEmail || '',
+          jumlahKeluar: lembar,
+          jumlahTerjual: 0,
+          jumlahRetur: lembar,
+          totalNominal: 0,
+          seriKeluar: finalSeriRetur,
+          seriTerjual: 'Habis Diretur (0 Terjual)',
+          seriRetur: finalSeriRetur,
+          statusSetoran: 'Lunas Setor',
+          catatan: finalCatatan,
+          createdAt: new Date().toISOString()
+        });
+        writeLocalArray(LS_DISTRIBUSI_KEY, dists);
+
+        const reqs = readLocalArray(LS_REQUESTS_KEY);
+        const rIdx = reqs.findIndex((r) => r.id === reqObj.id);
+        if (rIdx !== -1) {
+          reqs[rIdx].statusPermintaan = 'Disetujui';
+          reqs[rIdx].seriDiberikan = finalSeriRetur;
+          reqs[rIdx].distribusiId = newDistId;
+          reqs[rIdx].approvedBy = state.currentUser.email;
+          reqs[rIdx].approvedAt = new Date().toISOString();
+          writeLocalArray(LS_REQUESTS_KEY, reqs);
+        }
+        refreshLocalState();
+      }
+    } else {
+      const distObj = state.distributions.find((d) => d.id === reqObj.distribusiId);
+      if (!distObj) {
+        throw new Error('Batch distribusi asal tidak ditemukan.');
+      }
+
+      if (state.mode === 'cloud') {
+        await runTransaction(db, async (tx) => {
+          const distRef = doc(db, COL_DISTRIBUSI, distObj.id);
+          const distSnap = await tx.get(distRef);
+          if (!distSnap.exists()) throw new Error('Data distribusi tidak ditemukan.');
+          const curDist = distSnap.data();
+
+          const prevRetur = Number(curDist.jumlahRetur) || 0;
+          const maxCanReturn = Math.max(0, (Number(curDist.jumlahKeluar) || 0) - prevRetur);
+          if (lembar > maxCanReturn) {
+            throw new Error(`Sisa karcis yang dapat diretur pada batch ini hanya ${maxCanReturn} lembar.`);
+          }
+
+          const newTotalRetur = prevRetur + lembar;
+          const calc = calculateReturBreakdown({ ...distObj, ...curDist }, newTotalRetur);
+          const parsed = parseSeriRange(curDist.seriKeluar || distObj.seriKeluar);
+          const thisReturnStart = parsed ? parsed.end - newTotalRetur + 1 : 1;
+          const thisReturnEnd = parsed ? parsed.end - prevRetur : lembar;
+          const kodeHuruf = calc.kodeHuruf || suggestKodeFromFacilityName(curDist.jenisFasilitas || distObj.jenisFasilitas);
+          finalSeriRetur = parsed
+            ? formatSeriRange(kodeHuruf, thisReturnStart, thisReturnEnd)
+            : `${formatNumber(lembar)} Lembar`;
+
+          const parentRef = curDist.stockId ? doc(db, COL_STOCK, curDist.stockId) : null;
+          const parentSnap = parentRef ? await tx.get(parentRef) : null;
+
+          if (
+            parentSnap &&
+            parentSnap.exists() &&
+            thisReturnEnd + 1 === Number(parentSnap.data().angkaSisaMulai)
+          ) {
+            const pData = parentSnap.data();
+            tx.update(parentRef, {
+              sisaStok: Number(pData.sisaStok) + lembar,
+              angkaSisaMulai: thisReturnStart
+            });
+          } else {
+            const newReturStockRef = doc(collection(db, COL_STOCK));
+            tx.set(newReturStockRef, {
+              tahun: String(state.tahun),
+              facilityId: curDist.facilityId || distObj.facilityId,
+              jenisFasilitas: curDist.jenisFasilitas || distObj.jenisFasilitas,
+              tarifSatuan: Number(curDist.tarifSatuan ?? distObj.tarifSatuan) || 0,
+              kodeHuruf,
+              angkaMulai: thisReturnStart,
+              angkaSampai: thisReturnEnd,
+              totalAwal: lembar,
+              sisaStok: lembar,
+              angkaSisaMulai: thisReturnStart,
+              isReturBatch: true,
+              tanggalMasuk: getTodayISO(),
+              createdAt: serverTimestamp()
+            });
+          }
+
+          tx.update(distRef, {
+            jumlahTerjual: calc.jumlahTerjual,
+            jumlahRetur: calc.jumlahRetur,
+            totalNominal: calc.totalNominal,
+            seriTerjual: calc.seriTerjual,
+            seriRetur: calc.seriRetur,
+            catatan: reqObj.catatan || curDist.catatan || ''
+          });
+
+          tx.update(doc(db, COL_REQUESTS, reqObj.id), {
+            statusPermintaan: 'Disetujui',
+            seriDiberikan: finalSeriRetur,
+            approvedBy: state.currentUser.email,
+            approvedAt: serverTimestamp()
+          });
+        });
+      } else {
+        const prevRetur = Number(distObj.jumlahRetur) || 0;
+        const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur);
+        if (lembar > maxCanReturn) {
+          throw new Error(`Sisa karcis yang dapat diretur pada batch ini hanya ${maxCanReturn} lembar.`);
+        }
+        const newTotalRetur = prevRetur + lembar;
+        const calc = calculateReturBreakdown(distObj, newTotalRetur);
+        const parsed = parseSeriRange(distObj.seriKeluar);
+        const thisReturnStart = parsed ? parsed.end - newTotalRetur + 1 : 1;
+        const thisReturnEnd = parsed ? parsed.end - prevRetur : lembar;
+        const kodeHuruf = calc.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
+        finalSeriRetur = parsed
+          ? formatSeriRange(kodeHuruf, thisReturnStart, thisReturnEnd)
+          : `${formatNumber(lembar)} Lembar`;
+
+        const stocks = readLocalArray(LS_STOCK_KEY);
+        const pIdx = stocks.findIndex((s) => s.id === distObj.stockId);
+        if (pIdx !== -1 && thisReturnEnd + 1 === Number(stocks[pIdx].angkaSisaMulai)) {
+          stocks[pIdx].sisaStok = Number(stocks[pIdx].sisaStok) + lembar;
+          stocks[pIdx].angkaSisaMulai = thisReturnStart;
+        } else {
+          stocks.unshift({
+            id: generateId('stk_ret'),
+            tahun: String(state.tahun),
+            facilityId: distObj.facilityId,
+            jenisFasilitas: distObj.jenisFasilitas,
+            tarifSatuan: Number(distObj.tarifSatuan) || 0,
+            kodeHuruf,
+            angkaMulai: thisReturnStart,
+            angkaSampai: thisReturnEnd,
+            totalAwal: lembar,
+            sisaStok: lembar,
+            angkaSisaMulai: thisReturnStart,
+            isReturBatch: true,
+            tanggalMasuk: getTodayISO(),
+            createdAt: new Date().toISOString()
+          });
+        }
+        writeLocalArray(LS_STOCK_KEY, stocks);
+
+        const dists = readLocalArray(LS_DISTRIBUSI_KEY);
+        const dIdx = dists.findIndex((d) => d.id === distObj.id);
+        if (dIdx !== -1) {
+          dists[dIdx].jumlahTerjual = calc.jumlahTerjual;
+          dists[dIdx].jumlahRetur = calc.jumlahRetur;
+          dists[dIdx].totalNominal = calc.totalNominal;
+          dists[dIdx].seriTerjual = calc.seriTerjual;
+          dists[dIdx].seriRetur = calc.seriRetur;
+          dists[dIdx].catatan = reqObj.catatan || dists[dIdx].catatan || '';
+          writeLocalArray(LS_DISTRIBUSI_KEY, dists);
+        }
+
+        const reqs = readLocalArray(LS_REQUESTS_KEY);
+        const rIdx = reqs.findIndex((r) => r.id === reqObj.id);
+        if (rIdx !== -1) {
+          reqs[rIdx].statusPermintaan = 'Disetujui';
+          reqs[rIdx].seriDiberikan = finalSeriRetur;
+          reqs[rIdx].approvedBy = state.currentUser.email;
+          reqs[rIdx].approvedAt = new Date().toISOString();
+          writeLocalArray(LS_REQUESTS_KEY, reqs);
+        }
+        refreshLocalState();
+      }
+    }
+
+    await logActivity(
+      'SETUJUI_RETUR_KARCIS',
+      `Admin menyetujui pengembalian ${formatNumber(lembar)} lembar karcis ${reqObj.jenisFasilitas} (${finalSeriRetur}) dari ${reqObj.namaPemohon}.`
+    );
+    notifyCrossTabSync('all');
+    showToast(
+      'success',
+      'Pengembalian Karcis Disetujui',
+      `${formatNumber(lembar)} lembar (${finalSeriRetur}) dari ${reqObj.namaPemohon} telah masuk kembali ke stok gudang.`
+    );
+  } catch (err) {
+    console.error('Gagal menyetujui pengembalian karcis:', err);
+    showToast('error', 'Gagal Menyetujui Pengembalian', err.message || 'Terjadi kesalahan saat memproses pengembalian.');
+  }
+}
+
 function openRejectRequestModal(reqId) {
-  if (!requireAdmin('menolak permintaan karcis')) return;
+  if (!requireAdmin('menolak pengajuan karcis')) return;
   const reqObj = state.requests.find((r) => r.id === reqId);
   if (!reqObj) return;
 
   const modal = document.getElementById('modal-reject-request');
+  const titleEl = document.getElementById('modal-reject-title');
   const idInput = document.getElementById('reject-req-id');
   const reasonInput = document.getElementById('reject-req-reason');
 
   if (!modal || !idInput || !reasonInput) return;
+  if (titleEl) {
+    titleEl.textContent = isReturPengajuan(reqObj)
+      ? 'Tolak Ajuan Pengembalian Karcis'
+      : 'Tolak Ajuan Karcis Baru';
+  }
   idInput.value = reqObj.id;
   reasonInput.value = '';
   modal.classList.remove('hidden');
@@ -3767,7 +4149,7 @@ function openRejectRequestModal(reqId) {
 
 async function handleRejectRequestSubmit(e) {
   e.preventDefault();
-  if (!requireAdmin('menolak permintaan karcis')) return;
+  if (!requireAdmin('menolak pengajuan karcis')) return;
 
   const reqId = document.getElementById('reject-req-id')?.value || '';
   const reason = (document.getElementById('reject-req-reason')?.value || '').trim();
@@ -3775,9 +4157,11 @@ async function handleRejectRequestSubmit(e) {
 
   if (!reqObj) return;
   if (!reason) {
-    showToast('warning', 'Alasan Wajib Diisi', 'Masukkan alasan penolakan permintaan karcis.');
+    showToast('warning', 'Alasan Wajib Diisi', 'Masukkan alasan penolakan pengajuan.');
     return;
   }
+
+  const isRetur = isReturPengajuan(reqObj);
 
   try {
     if (state.mode === 'cloud') {
@@ -3801,15 +4185,20 @@ async function handleRejectRequestSubmit(e) {
     }
 
     await logActivity(
-      'TOLAK_PERMINTAAN',
-      `Admin menolak permintaan karcis ${reqObj.namaPemohon} (${reqObj.jenisFasilitas}). Alasan: ${reason}`
+      isRetur ? 'TOLAK_RETUR_KARCIS' : 'TOLAK_PERMINTAAN',
+      `Admin menolak ${isRetur ? 'ajuan pengembalian' : 'permintaan'} karcis ${reqObj.namaPemohon} (${reqObj.jenisFasilitas}). Alasan: ${reason}`
     );
+    notifyCrossTabSync('requests');
 
     document.getElementById('modal-reject-request')?.classList.add('hidden');
-    showToast('warning', 'Permintaan Ditolak', `Permintaan karcis dari ${reqObj.namaPemohon} telah ditolak.`);
+    showToast(
+      'warning',
+      isRetur ? 'Pengembalian Ditolak' : 'Permintaan Ditolak',
+      `Pengajuan dari ${reqObj.namaPemohon} telah ditolak.`
+    );
   } catch (err) {
-    console.error('Gagal menolak permintaan:', err);
-    showToast('error', 'Gagal Menolak Permintaan', err.message || 'Terjadi kesalahan.');
+    console.error('Gagal menolak pengajuan:', err);
+    showToast('error', 'Gagal Menolak Pengajuan', err.message || 'Terjadi kesalahan.');
   }
 }
 
@@ -4103,10 +4492,38 @@ function renderDistribusiTable() {
 
   if (!tbody || !mobileCards) return;
 
-  const { search, facilityId, status, page, perPage } = state.filters.dist;
+  const { search, facilityId, status, periodMode, month, page, perPage } = state.filters.dist;
+  const isMonthly = periodMode !== 'YEAR';
+  const targetMonth = month || String(new Date().getMonth() + 1).padStart(2, '0');
   const q = search.trim().toLowerCase();
 
+  const subtitleEl = document.getElementById('dist-period-subtitle');
+  const monthSel = document.getElementById('filter-dist-month');
+  const btnMonth = document.getElementById('btn-dist-mode-month');
+  const btnYear = document.getElementById('btn-dist-mode-year');
+  if (subtitleEl) {
+    subtitleEl.textContent = isMonthly
+      ? `Menampilkan Bulan ${getMonthNameId(targetMonth)} ${state.tahun}`
+      : `Menampilkan 1 Tahun Penuh • TA ${state.tahun}`;
+  }
+  if (monthSel) {
+    monthSel.value = targetMonth;
+    monthSel.classList.toggle('hidden', !isMonthly);
+  }
+  if (btnMonth && btnYear) {
+    btnMonth.className = isMonthly
+      ? 'px-2.5 py-1 rounded-lg bg-white text-slate-900 shadow-2xs transition'
+      : 'px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition';
+    btnYear.className = !isMonthly
+      ? 'px-2.5 py-1 rounded-lg bg-white text-slate-900 shadow-2xs transition'
+      : 'px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition';
+  }
+
   const filtered = state.distributions.filter((d) => {
+    if (isMonthly) {
+      const dMonth = String(d.tanggal || '').slice(5, 7);
+      if (dMonth !== targetMonth) return false;
+    }
     if (facilityId !== 'ALL' && d.facilityId !== facilityId) return false;
     if (status !== 'ALL' && d.statusSetoran !== status) return false;
     if (!q) return true;
@@ -4452,6 +4869,35 @@ async function handleReturSubmit(e) {
 
   const effectiveRetur = rawRetur;
   const deltaRetur = Math.max(0, effectiveRetur - prevRetur);
+  const newCatatan = (document.getElementById('retur-catatan')?.value || '').trim();
+
+  // Jika dikirim oleh Petugas (bukan Admin), kirim sebagai Ajuan Pengembalian ke notifikasi Admin
+  if (!isAdmin) {
+    if (deltaRetur <= 0) {
+      showToast(
+        'warning',
+        'Masukkan Jumlah Pengembalian',
+        'Tambahkan jumlah lembar karcis yang ingin diajukan pengembaliannya ke Admin.'
+      );
+      return;
+    }
+    try {
+      const ok = await submitPetugasReturPengajuan({
+        returMode: 'dist',
+        distObj,
+        lembar: deltaRetur,
+        catatan: newCatatan
+      });
+      if (ok) {
+        document.getElementById('modal-retur')?.classList.add('hidden');
+      }
+    } catch (err) {
+      console.error('Gagal mengirim ajuan pengembalian dari modal:', err);
+      showToast('error', 'Gagal Mengirim Ajuan', err.message || 'Terjadi kesalahan.');
+    }
+    return;
+  }
+
   const calc = calculateReturBreakdown(distObj, effectiveRetur);
   const parsed = parseSeriRange(distObj.seriKeluar);
   const deltaStart = parsed ? parsed.end - effectiveRetur + 1 : calc.returnStart;
@@ -4459,7 +4905,6 @@ async function handleReturSubmit(e) {
   const newStatus = isAdmin
     ? document.getElementById('retur-status')?.value || distObj.statusSetoran
     : distObj.statusSetoran;
-  const newCatatan = (document.getElementById('retur-catatan')?.value || '').trim();
 
   try {
     let returnMechanismNote = '';
@@ -5168,6 +5613,7 @@ async function handleStokSubmit(e) {
 
     const newBatchPayload = {
       tahun: String(state.tahun),
+      tanggalMasuk: getTodayISO(),
       facilityId: matchedFac.id,
       jenisFasilitas: matchedFac.namaFasilitas,
       tarifSatuan,
@@ -5785,14 +6231,20 @@ function saveSignatories(silent = false) {
 function getFilteredReportData() {
   const { type, startDate, endDate, facilityId, status } = state.filters.rep;
 
-  // 1. Data Pemasukan Karcis (Batch Gudang Stok Masuk & Batch Retur)
+  // 1. Data Masuk (Penambahan) Karcis sesuai kurun waktu & fasilitas
   const pemasukanList = state.stocks
     .filter((s) => {
+      if (s.isReturBatch) return false;
       if (facilityId !== 'ALL' && s.facilityId !== facilityId) return false;
+      const sDate = getStockDateISO(s);
+      if (startDate && sDate < startDate) return false;
+      if (endDate && sDate > endDate) return false;
       return true;
     })
     .slice()
     .sort((a, b) => {
+      const dCmp = getStockDateISO(a).localeCompare(getStockDateISO(b));
+      if (dCmp !== 0) return dCmp;
       const fCmp = String(a.jenisFasilitas || '').localeCompare(String(b.jenisFasilitas || ''), 'id');
       if (fCmp !== 0) return fCmp;
       return (Number(a.angkaMulai) || 0) - (Number(b.angkaMulai) || 0);
@@ -5822,11 +6274,11 @@ function renderReportView() {
   const kopMeta = document.getElementById('print-kop-meta');
   if (kopJudul) {
     if (type === 'PEMASUKAN') {
-      kopJudul.textContent = 'LAPORAN REKAPITULASI PEMASUKAN KARCIS (STOK GUDANG MASUK & RETUR)';
+      kopJudul.textContent = 'LAPORAN REKAPITULASI MASUK (PENAMBAHAN) KARCIS';
     } else if (type === 'PENGELUARAN') {
-      kopJudul.textContent = 'LAPORAN REKAPITULASI PENGELUARAN KARCIS DAN REALISASI RETRIBUSI';
+      kopJudul.textContent = 'LAPORAN REKAPITULASI KELUAR (PENGELUARAN) KARCIS DAN RETRIBUSI';
     } else {
-      kopJudul.textContent = 'LAPORAN REKAPITULASI PEMASUKAN DAN PENGELUARAN KARCIS RETRIBUSI';
+      kopJudul.textContent = 'LAPORAN REKAPITULASI KELUAR DAN MASUK (PENAMBAHAN) KARCIS';
     }
   }
 
@@ -5895,14 +6347,14 @@ function renderReportView() {
   setTxt('rep-sum-belum', formatRupiah(totalBelum));
   setTxt('rep-sum-count', `${formatNumber(pengeluaranList.length)} Transaksi Distribusi`);
 
-  // Render Tabel I: Rekapitulasi Pemasukan Karcis (Stok Gudang Masuk & Retur)
+  // Render Tabel I: Rekapitulasi Masuk (Penambahan) Karcis
   const inBody = document.getElementById('rep-pemasukan-body');
   const inFoot = document.getElementById('rep-pemasukan-foot');
   if (inBody && inFoot) {
     if (pemasukanList.length === 0) {
       inBody.innerHTML = `
         <tr>
-          <td colspan="10" class="py-6 text-center text-slate-400">Belum ada data pemasukan stok karcis untuk filter ini.</td>
+          <td colspan="10" class="py-6 text-center text-slate-400">Belum ada data masuk (penambahan) karcis pada kurun waktu ini.</td>
         </tr>
       `;
       inFoot.innerHTML = '';
@@ -5912,12 +6364,13 @@ function renderReportView() {
           const rangeAwal = formatSeriRange(b.kodeHuruf, b.angkaMulai, b.angkaSampai);
           const bdl = toBendelLembar(b.totalAwal);
           const potensi = (Number(b.totalAwal) || 0) * (Number(b.tarifSatuan) || 0);
+          const tglMasuk = getStockDateISO(b);
           return `
             <tr>
               <td class="py-2 px-3 text-center">${idx + 1}</td>
+              <td class="py-2 px-3 whitespace-nowrap">${formatDateShort(tglMasuk)}</td>
               <td class="py-2 px-3 font-semibold">${escapeHtml(b.jenisFasilitas)}</td>
               <td class="py-2 px-3 text-center font-mono-seri font-bold">${escapeHtml(b.kodeHuruf)}</td>
-              <td class="py-2 px-3">${b.isReturBatch ? 'Pemasukan Retur Sisa' : 'Batch Gudang Utama'}</td>
               <td class="py-2 px-3 font-mono-seri font-bold">${escapeHtml(rangeAwal)}</td>
               <td class="py-2 px-3 text-right tabular-nums font-semibold">${formatNumber(b.totalAwal)}</td>
               <td class="py-2 px-3 text-center tabular-nums">${bdl.shortFormatted}</td>
@@ -5931,7 +6384,7 @@ function renderReportView() {
 
       inFoot.innerHTML = `
         <tr class="print-total-row border-t-2 border-slate-400 bg-slate-100 font-extrabold text-xs">
-          <td colspan="5" class="py-2.5 px-3 text-right uppercase">TOTAL PEMASUKAN KARCIS (STOK GUDANG):</td>
+          <td colspan="5" class="py-2.5 px-3 text-right uppercase">TOTAL MASUK (PENAMBAHAN) KARCIS:</td>
           <td class="py-2.5 px-3 text-right tabular-nums">${formatNumber(totalStokMasuk)} Lbr</td>
           <td class="py-2.5 px-3 text-center tabular-nums">${bdlMasuk.shortFormatted}</td>
           <td class="py-2.5 px-3 text-right tabular-nums">${formatNumber(totalStokSisa)} Lbr</td>
@@ -6030,14 +6483,14 @@ function handleExportExcel() {
   const { type, pemasukanList, pengeluaranList } = getFilteredReportData();
   const wb = window.XLSX.utils.book_new();
 
-  // Sheet 1: Rekapitulasi Pemasukan Karcis
+  // Sheet 1: Rekapitulasi Masuk (Penambahan) Karcis
   if (type === 'ALL' || type === 'PEMASUKAN') {
     const inRows = pemasukanList.map((b, idx) => ({
       No: idx + 1,
+      Tanggal: getStockDateISO(b),
       'Tahun Anggaran': b.tahun,
       'Jenis Fasilitas': b.jenisFasilitas,
       'Kode Seri': b.kodeHuruf,
-      'Tipe Batch': b.isReturBatch ? 'Batch Retur' : 'Batch Utama',
       'Rentang Nomor Seri Masuk': formatSeriRange(b.kodeHuruf, b.angkaMulai, b.angkaSampai),
       'Jumlah Masuk (Lembar)': Number(b.totalAwal) || 0,
       'Volume (Bendel)': toBendelLembar(b.totalAwal).shortFormatted,
@@ -6051,9 +6504,9 @@ function handleExportExcel() {
     }));
 
     const wsIn = window.XLSX.utils.json_to_sheet(
-      inRows.length > 0 ? inRows : [{ Info: 'Tidak ada data pemasukan karcis' }]
+      inRows.length > 0 ? inRows : [{ Info: 'Tidak ada data masuk (penambahan) karcis pada kurun waktu ini' }]
     );
-    window.XLSX.utils.book_append_sheet(wb, wsIn, 'Pemasukan Karcis');
+    window.XLSX.utils.book_append_sheet(wb, wsIn, 'Masuk Karcis');
   }
 
   // Sheet 2: Rekapitulasi Pengeluaran Karcis & Setoran
@@ -6137,6 +6590,18 @@ function bindEvents() {
     const delUserBtn = e.target.closest('[data-user-delete]');
     if (delUserBtn) {
       handleDeleteUser(delUserBtn.getAttribute('data-user-delete'));
+      return;
+    }
+
+    const openNotifBtn = e.target.closest('[data-open-notifications]');
+    if (openNotifBtn) {
+      openNotificationsModal();
+      return;
+    }
+
+    const approveReturReqBtn = e.target.closest('[data-retur-req-approve]');
+    if (approveReturReqBtn) {
+      handleApproveReturRequest(approveReturReqBtn.getAttribute('data-retur-req-approve'));
       return;
     }
 
@@ -6234,9 +6699,27 @@ function bindEvents() {
     }
   });
 
-  // Tombol Notifikasi Stok Menipis di Topbar
-  document.getElementById('btn-topbar-lowstock')?.addEventListener('click', () => {
-    switchView('stok');
+  // Tombol Lonceng Pemberitahuan Admin di Topbar
+  document.getElementById('btn-topbar-lowstock')?.addEventListener('click', openNotificationsModal);
+  document.getElementById('btn-close-notifications-modal')?.addEventListener('click', () => {
+    document.getElementById('modal-notifications')?.classList.add('hidden');
+  });
+  document.getElementById('modal-notifications')?.addEventListener('click', (e) => {
+    if (e.target.id === 'modal-notifications') {
+      e.currentTarget.classList.add('hidden');
+    }
+  });
+  document.getElementById('btn-notif-tab-all')?.addEventListener('click', () => {
+    state.filters.notifTab = 'ALL';
+    renderAdminRequestsQueue();
+  });
+  document.getElementById('btn-notif-tab-req')?.addEventListener('click', () => {
+    state.filters.notifTab = 'PERMINTAAN';
+    renderAdminRequestsQueue();
+  });
+  document.getElementById('btn-notif-tab-retur')?.addEventListener('click', () => {
+    state.filters.notifTab = 'RETUR';
+    renderAdminRequestsQueue();
   });
 
   // Tombol Logout
@@ -6291,6 +6774,19 @@ function bindEvents() {
   document.getElementById('btn-close-logs-modal')?.addEventListener('click', () => {
     document.getElementById('modal-logs')?.classList.add('hidden');
   });
+  document.getElementById('btn-logs-mode-month')?.addEventListener('click', () => {
+    state.filters.logsPeriodMode = 'MONTH';
+    renderAuditLogsUI();
+  });
+  document.getElementById('btn-logs-mode-year')?.addEventListener('click', () => {
+    state.filters.logsPeriodMode = 'YEAR';
+    renderAuditLogsUI();
+  });
+  document.getElementById('filter-logs-month')?.addEventListener('change', (e) => {
+    state.filters.logsMonth = e.target.value;
+    state.filters.logsPeriodMode = 'MONTH';
+    renderAuditLogsUI();
+  });
   document.getElementById('filter-logs-search')?.addEventListener('input', (e) => {
     state.filters.logsSearch = e.target.value || '';
     renderAuditLogsUI();
@@ -6317,12 +6813,6 @@ function bindEvents() {
   });
   document.getElementById('btn-delete-selected-logs')?.addEventListener('click', () => {
     handleDeleteLogs(Array.from(state.selectedLogIds));
-  });
-
-  // Filter Antrean Permintaan Karcis (Admin)
-  document.getElementById('filter-admin-req-status')?.addEventListener('change', (e) => {
-    state.filters.adminReq.status = e.target.value;
-    renderAdminRequestsQueue();
   });
 
   // Modal Persetujuan & Penolakan Permintaan Karcis (Admin)
@@ -6369,7 +6859,23 @@ function bindEvents() {
     }, 10);
   });
 
-  // Filter Tabel Distribusi
+  // Filter Tabel Distribusi (termasuk Riwayat Bulanan & 1 Tahun Penuh)
+  document.getElementById('btn-dist-mode-month')?.addEventListener('click', () => {
+    state.filters.dist.periodMode = 'MONTH';
+    state.filters.dist.page = 1;
+    renderDistribusiTable();
+  });
+  document.getElementById('btn-dist-mode-year')?.addEventListener('click', () => {
+    state.filters.dist.periodMode = 'YEAR';
+    state.filters.dist.page = 1;
+    renderDistribusiTable();
+  });
+  document.getElementById('filter-dist-month')?.addEventListener('change', (e) => {
+    state.filters.dist.month = e.target.value;
+    state.filters.dist.periodMode = 'MONTH';
+    state.filters.dist.page = 1;
+    renderDistribusiTable();
+  });
   document.getElementById('filter-dist-search')?.addEventListener('input', (e) => {
     state.filters.dist.search = e.target.value || '';
     state.filters.dist.page = 1;
@@ -6518,6 +7024,23 @@ function bindEvents() {
     renderReportView();
   });
 
+  document.getElementById('rep-month-preset')?.addEventListener('change', (e) => {
+    const mVal = e.target.value;
+    if (!mVal) return;
+    const y = state.tahun || String(new Date().getFullYear());
+    const mNum = parseInt(mVal, 10);
+    const lastDay = new Date(Number(y), mNum, 0).getDate();
+    const start = `${y}-${mVal}-01`;
+    const end = `${y}-${mVal}-${String(lastDay).padStart(2, '0')}`;
+    state.filters.rep.startDate = start;
+    state.filters.rep.endDate = end;
+    const sEl = document.getElementById('rep-start-date');
+    const eEl = document.getElementById('rep-end-date');
+    if (sEl) sEl.value = start;
+    if (eEl) eEl.value = end;
+    renderReportView();
+  });
+
   document.getElementById('btn-rep-range-month')?.addEventListener('click', () => {
     const now = new Date();
     const y = state.tahun || String(now.getFullYear());
@@ -6529,8 +7052,10 @@ function bindEvents() {
     state.filters.rep.endDate = end;
     const sEl = document.getElementById('rep-start-date');
     const eEl = document.getElementById('rep-end-date');
+    const mPreset = document.getElementById('rep-month-preset');
     if (sEl) sEl.value = start;
     if (eEl) eEl.value = end;
+    if (mPreset) mPreset.value = m;
     renderReportView();
   });
 
@@ -6541,8 +7066,10 @@ function bindEvents() {
     state.filters.rep.endDate = end;
     const sEl = document.getElementById('rep-start-date');
     const eEl = document.getElementById('rep-end-date');
+    const mPreset = document.getElementById('rep-month-preset');
     if (sEl) sEl.value = start;
     if (eEl) eEl.value = end;
+    if (mPreset) mPreset.value = '';
     renderReportView();
   });
 
@@ -6551,8 +7078,10 @@ function bindEvents() {
     state.filters.rep.endDate = '';
     const sEl = document.getElementById('rep-start-date');
     const eEl = document.getElementById('rep-end-date');
+    const mPreset = document.getElementById('rep-month-preset');
     if (sEl) sEl.value = '';
     if (eEl) eEl.value = '';
+    if (mPreset) mPreset.value = '';
     renderReportView();
   });
 
@@ -6587,11 +7116,12 @@ function setupAndroidNativeAndPwaDashboard() {
   window.sikarcisHandleBackPress = function () {
     const modalIds = [
       'modal-confirm',
+      'modal-approve-request',
+      'modal-reject-request',
+      'modal-notifications',
       'modal-logs',
       'modal-facility',
-      'modal-retur',
-      'modal-approve-request',
-      'modal-reject-request'
+      'modal-retur'
     ];
     for (const id of modalIds) {
       const m = document.getElementById(id);
@@ -6627,9 +7157,9 @@ function setupAndroidNativeAndPwaDashboard() {
   ) {
     let swRefreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!swRefreshing && !location.search.includes('v=1.2.5')) {
+      if (!swRefreshing && !location.search.includes('v=1.2.6')) {
         swRefreshing = true;
-        window.location.replace('./dashboard.html?v=1.2.5');
+        window.location.replace('./dashboard.html?v=1.2.6');
       }
     });
     navigator.serviceWorker
