@@ -5711,10 +5711,6 @@ function openReturModal(distId) {
   if (infoSeriKeluar) infoSeriKeluar.textContent = distObj.seriKeluar;
   if (infoJmlKeluar) infoJmlKeluar.textContent = `${formatNumber(distObj.jumlahKeluar)} Lembar`;
 
-  const prevRetur = Number(distObj.jumlahRetur) || 0;
-  const fullyReturned = prevRetur >= (Number(distObj.jumlahKeluar) || 0);
-  const isLockedForPetugas = !isAdmin && (fullyReturned || distObj.statusSetoran === 'Lunas Setor');
-
   jmlInput.min = String(prevRetur);
   jmlInput.max = String(distObj.jumlahKeluar);
   jmlInput.value = String(prevRetur);
