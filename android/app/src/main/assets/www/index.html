@@ -339,6 +339,7 @@
     import {
       auth,
       db,
+      firebaseConfig,
       isFirebaseConfigured,
       ADMIN_EMAIL_WHITELIST,
       isAdminEmail
@@ -471,7 +472,7 @@
         success: 'border-emerald-200 bg-emerald-50 text-emerald-900'
       };
       alertBox.className = `mb-5 rounded-xl border px-4 py-3 text-xs sm:text-sm flex items-start gap-2.5 ${palette[type] || palette.error}`;
-      alertText.textContent = sanitizePlainText(message, { maxLen: 260 });
+      alertText.textContent = sanitizePlainText(message, { maxLen: 340 });
       alertBox.classList.remove('hidden');
     }
 
@@ -520,8 +521,8 @@
       const clean = sanitizePlainText(rawInput, { maxLen: 120 }).toLowerCase();
       if (!clean) return '';
       if (clean.includes('@')) return sanitizeEmailInput(clean);
-      if (clean === 'admin' && ADMIN_EMAIL_WHITELIST.length > 0) {
-        return ADMIN_EMAIL_WHITELIST[0];
+      if (clean === 'admin') {
+        return ADMIN_EMAIL_WHITELIST.length > 0 ? ADMIN_EMAIL_WHITELIST[0] : 'admin@sikarcis.go.id';
       }
       return buildPetugasEmail(clean);
     }
@@ -672,21 +673,42 @@
     async function performCloudOrLocalLogin(rawIdentifier, email, password) {
       if (isFirebaseConfigured() && auth && db) {
         const cred = await signInWithEmailAndPassword(auth, email, password);
-        const profile = await fetchVerifiedCloudProfile(cred.user);
+        const uid = cred.user.uid;
+        const projId = firebaseConfig?.projectId || '-';
+
+        let profile = null;
+        try {
+          profile = await fetchVerifiedCloudProfile(cred.user);
+        } catch (profileErr) {
+          await signOut(auth).catch(() => {});
+          if (String(profileErr?.code || '').includes('permission-denied')) {
+            throw createSafeUserError(
+              `Login Auth berhasil (Project: ${projId} | UID: ${uid}), tetapi pembacaan profil karcis_users/${uid} ditolak Firestore Rules. Pastikan firestore.rules terbaru sudah di-Publish.`
+            );
+          }
+          throw profileErr;
+        }
 
         if (!profile) {
-          await signOut(auth);
-          throw createSafeUserError('Profil akun belum ditemukan atau belum diaktifkan di Firestore (karcis_users). Pastikan akun telah dibuatkan dokumen karcis_users/{UID} berstatus approved.');
+          await signOut(auth).catch(() => {});
+          throw createSafeUserError(
+            `Login Auth berhasil (Project: ${projId} | UID: ${uid}), tetapi dokumen karcis_users/${uid} belum ada di Firestore. Gunakan UID tersebut sebagai Document ID.`
+          );
         }
         if (profile.status === 'pending') {
-          await signOut(auth);
+          await signOut(auth).catch(() => {});
           showAlert('Akun Anda sedang menunggu persetujuan Administrator.', 'warning');
           showToast('Menunggu persetujuan Admin.', 'warning');
           return false;
         }
         if (profile.status !== 'approved' || (profile.role !== 'admin' && profile.role !== 'user')) {
-          await signOut(auth);
-          showAlert('Akun Anda telah ditolak atau dinonaktifkan oleh Administrator.', 'error');
+          await signOut(auth).catch(() => {});
+          showAlert(
+            `Profil karcis_users/${uid} terbaca dengan role="${String(profile.role || '')}" dan status="${String(
+              profile.status || ''
+            )}". Akun aktif wajib memakai huruf kecil: role="admin" & status="approved".`,
+            'error'
+          );
           return false;
         }
 
@@ -705,6 +727,11 @@
           sanitizeEmailInput(u.email) === email ||
           sanitizePlainText(u.nama, { maxLen: 100 }).toLowerCase() === inputLower
       );
+      if (!found && !users.some((u) => u.role === 'admin' && u.passwordHash)) {
+        throw createSafeUserError(
+          'Aplikasi berjalan di Mode Lokal (konfigurasi Firebase belum aktif) dan Admin lokal belum dibuat. Isi kotak Buat Admin Lokal di atas terlebih dahulu.'
+        );
+      }
       if (!found || !(await verifyPasswordLocal(password, found))) {
         throw createSafeUserError('Nama lengkap / email atau kata sandi tidak sesuai.', 'auth/invalid-credential');
       }

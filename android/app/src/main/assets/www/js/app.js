@@ -20,6 +20,7 @@
 import {
   auth,
   db,
+  firebaseConfig,
   isFirebaseConfigured,
   isAdminEmail,
   getSecondaryAuth
@@ -8136,7 +8137,7 @@ function showAuthGuardError(message) {
     </div>
   `;
   const msgEl = guard.querySelector('p.text-slate-300');
-  if (msgEl) msgEl.textContent = sanitizePlainText(message, { maxLen: 220 });
+  if (msgEl) msgEl.textContent = sanitizePlainText(message, { maxLen: 340 });
   guard.querySelector('#btn-guard-retry')?.addEventListener('click', () => window.location.reload());
   guard.querySelector('#btn-guard-login')?.addEventListener('click', () => {
     localStorage.removeItem(LS_SESSION_KEY);
@@ -8221,9 +8222,14 @@ async function initAuthAndBoot() {
         }
 
         if (!freshUser || freshUser.status !== 'approved' || (freshUser.role !== 'admin' && freshUser.role !== 'user')) {
+          const diagReason = !freshUser
+            ? `Dokumen karcis_users/${fbUser.uid} belum ditemukan pada Project ${firebaseConfig?.projectId || '-'}.`
+            : `Profil karcis_users/${fbUser.uid} memiliki role="${String(freshUser.role || '')}" dan status="${String(
+                freshUser.status || ''
+              )}" (harus huruf kecil: role="admin"/"user" & status="approved").`;
           await signOut(auth).catch(() => {});
           localStorage.removeItem(LS_SESSION_KEY);
-          window.location.replace('./index.html');
+          showAuthGuardError(diagReason);
           return false;
         }
 
