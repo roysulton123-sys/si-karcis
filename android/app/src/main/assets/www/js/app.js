@@ -832,7 +832,8 @@ async function migrateLocalDataToCloudOnce() {
       if (!uid || uid === 'local-admin-001' || cleanUser.role === 'admin') continue;
       if (cloudHasData && existingCloudUserIds.has(uid)) continue;
       if (!cloudHasData || String(uid).startsWith('user_')) {
-        batch.set(doc(db, COL_USERS, uid), { ...cleanUser, uid }, { merge: true });
+        const { id: _ignoredUserId, ...uploadUser } = cleanUser;
+        batch.set(doc(db, COL_USERS, uid), { ...uploadUser, uid }, { merge: true });
         writeCount++;
       }
     }

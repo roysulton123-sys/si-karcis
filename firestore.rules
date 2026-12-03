@@ -122,8 +122,7 @@ service cloud.firestore {
         request.resource.data.role == 'user' &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.status in ['pending', 'approved', 'rejected'] &&
-        !('password' in request.resource.data.diff(resource.data).affectedKeys()) &&
-        (!('password' in request.resource.data) || request.resource.data.diff(resource.data).removedKeys().hasAny(['password'])) &&
+        !('password' in request.resource.data) &&
         (!('allowedFacilityIds' in request.resource.data) ||
           (request.resource.data.allowedFacilityIds is list && request.resource.data.allowedFacilityIds.size() <= 50)) &&
         (!('allowedFacilityNames' in request.resource.data) ||

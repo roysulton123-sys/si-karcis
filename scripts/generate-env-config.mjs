@@ -39,8 +39,14 @@ function isPlaceholder(val) {
 export function generateEnvConfig({ targetFile = path.join(rootDir, 'js', 'env.generated.js'), quiet = false } = {}) {
   const fileEnv = parseDotEnv(path.join(rootDir, '.env'));
   const readVar = (key) => {
-    const val = process.env[key] ?? fileEnv[key] ?? '';
-    return String(val).trim();
+    let val = String(process.env[key] ?? fileEnv[key] ?? '').trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1).trim();
+    }
+    return val;
   };
 
   const apiKey = readVar('FIREBASE_API_KEY');
