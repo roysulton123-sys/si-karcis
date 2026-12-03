@@ -1,0 +1,25 @@
+# Environment & Secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+js/env.generated.js
+android/app/src/main/assets/www/js/env.generated.js
+
+# Netlify local & build outputs
+.netlify/
+dist/
+
+# Android Keystores & Local Build Artifacts
+android/app/release-key.jks
+*.jks
+*.keystore
+android/local.properties
+android/app/build/
+android/.gradle/
+
+# Node / OS / Editor
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.log

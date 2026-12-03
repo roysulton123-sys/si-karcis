@@ -21,12 +21,30 @@ import {
   auth,
   db,
   isFirebaseConfigured,
-  DEFAULT_ADMIN_ACCOUNT,
-  isAdminEmail
+  isAdminEmail,
+  getSecondaryAuth
 } from './firebase-config.js';
 
 import {
+  escapeHtml,
+  sanitizePlainText,
+  sanitizeEmailInput,
+  sanitizeKodeSeriInput,
+  sanitizePositiveInt,
+  sanitizeNonNegativeNumber,
+  validatePasswordStrength,
+  sanitizeUserRecord,
+  toSessionSummary,
+  generateSaltHex,
+  hashPasswordLocal,
+  safeDebugWarn,
+  getSafeErrorMessage,
+  createSafeUserError
+} from './security-utils.js';
+
+import {
   onAuthStateChanged,
+  createUserWithEmailAndPassword,
   signOut
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 
@@ -39,6 +57,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   onSnapshot,
   query,
   where,
@@ -47,6 +66,8 @@ import {
   runTransaction,
   serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+export { escapeHtml };
 
 /* ==========================================================================
    1. KONSTANTA KOLEKSI & LOCAL STORAGE KEYS
@@ -359,17 +380,13 @@ export function getLogMonth2Digit(logObj) {
   return String(new Date().getMonth() + 1).padStart(2, '0');
 }
 
-export function isReturPengajuan(reqObj) {
-  return String(reqObj?.jenisPengajuan || '').toUpperCase() === 'RETUR';
+export function isSetoranPengajuan(reqObj) {
+  return String(reqObj?.jenisPengajuan || '').toUpperCase() === 'SETORAN';
 }
 
-export function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
+export function isReturPengajuan(reqObj) {
+  const jenis = String(reqObj?.jenisPengajuan || '').toUpperCase();
+  return jenis === 'RETUR' || jenis === 'SETORAN';
 }
 
 /* ==========================================================================
@@ -511,7 +528,7 @@ function writeLocalArray(key, arr) {
   try {
     localStorage.setItem(key, JSON.stringify(arr));
   } catch (err) {
-    console.warn('Gagal menyimpan ke localStorage:', err);
+    safeDebugWarn('writeLocalArray', err);
   }
 }
 
@@ -523,20 +540,24 @@ function generateId(prefix = 'id') {
  * Mencatat aktivitas ke Audit Trail (karcis_logs)
  */
 async function logActivity(aksi, detail, customTahun = null) {
-  const tahunTarget = customTahun || state.tahun || '2026';
-  const userEmail = state.currentUser?.email || 'system@sikarcis.go.id';
+  const tahunTarget = sanitizePlainText(customTahun || state.tahun || '2026', { maxLen: 4 }) || '2026';
+  const cleanAksi = sanitizePlainText(aksi, { maxLen: 60 });
+  const cleanDetail = sanitizePlainText(detail, { maxLen: 480 });
+  const userEmail = sanitizeEmailInput(state.currentUser?.email || auth?.currentUser?.email || 'system@sikarcis.go.id') || 'system@sikarcis.go.id';
+  const userUid = sanitizePlainText(state.currentUser?.uid || auth?.currentUser?.uid || '', { maxLen: 100 });
 
   if (state.mode === 'cloud') {
     try {
       await addDoc(collection(db, COL_LOGS), {
         tahun: String(tahunTarget),
         waktu: serverTimestamp(),
-        aksi: String(aksi),
-        detail: String(detail),
-        userEmail: String(userEmail)
+        aksi: cleanAksi,
+        detail: cleanDetail,
+        userEmail,
+        userUid
       });
     } catch (err) {
-      console.warn('Gagal menulis audit log ke Firestore:', err);
+      safeDebugWarn('logActivity', err);
     }
   } else {
     const logs = readLocalArray(LS_LOGS_KEY);
@@ -544,9 +565,10 @@ async function logActivity(aksi, detail, customTahun = null) {
       id: generateId('log'),
       tahun: String(tahunTarget),
       waktu: new Date().toISOString(),
-      aksi: String(aksi),
-      detail: String(detail),
-      userEmail: String(userEmail)
+      aksi: cleanAksi,
+      detail: cleanDetail,
+      userEmail,
+      userUid
     });
     writeLocalArray(LS_LOGS_KEY, logs.slice(0, 300));
     refreshLocalState();
@@ -594,7 +616,7 @@ function markFacilitiesInitializedLocal() {
 
 async function markFacilitiesInitializedCloud() {
   markFacilitiesInitializedLocal();
-  if (state.mode !== 'cloud' || !isFirebaseConfigured()) return;
+  if (state.mode !== 'cloud' || !isFirebaseConfigured() || state.currentUser?.role !== 'admin') return;
   try {
     await setDoc(
       doc(db, COL_SETTINGS, 'facilities_meta'),
@@ -606,7 +628,7 @@ async function markFacilitiesInitializedCloud() {
     );
     state.cloudMetaMarked = true;
   } catch (err) {
-    console.warn('Gagal menyimpan penanda inisialisasi fasilitas di Cloud:', err?.message || err);
+    safeDebugWarn('markFacilitiesInitializedCloud', err);
   }
 }
 
@@ -773,7 +795,7 @@ async function ensureFacilitiesSeededCloud() {
     );
     return true;
   } catch (err) {
-    console.error('Gagal melakukan auto-seeding fasilitas:', err);
+    safeDebugWarn('ensureFacilitiesSeededCloud', err);
     return false;
   } finally {
     state.seedingInProgress = false;
@@ -782,6 +804,7 @@ async function ensureFacilitiesSeededCloud() {
 
 async function migrateLocalDataToCloudOnce() {
   if (typeof localStorage === 'undefined') return;
+  if (state.currentUser?.role !== 'admin') return;
   if (localStorage.getItem('sikarcis_cloud_migrated_v2') === '1') return;
 
   try {
@@ -800,15 +823,16 @@ async function migrateLocalDataToCloudOnce() {
     const batch = writeBatch(db);
     let writeCount = 0;
 
-    // 1. Unggah user lokal non-dummy jika Cloud masih kosong atau user belum ada
+    // 1. Unggah metadata user lokal non-dummy TANPA kata sandi jika Cloud masih kosong
     const localUsers = readLocalArray(LS_USERS_KEY);
     const existingCloudUserIds = new Set(cloudUsersSnap.docs.map((d) => d.id));
     for (const u of localUsers) {
-      const uid = u.uid || u.id;
-      if (!uid || uid === 'local-admin-001') continue;
+      const cleanUser = sanitizeUserRecord(u);
+      const uid = cleanUser?.uid || cleanUser?.id;
+      if (!uid || uid === 'local-admin-001' || cleanUser.role === 'admin') continue;
       if (cloudHasData && existingCloudUserIds.has(uid)) continue;
       if (!cloudHasData || String(uid).startsWith('user_')) {
-        batch.set(doc(db, COL_USERS, uid), { ...u, uid }, { merge: true });
+        batch.set(doc(db, COL_USERS, uid), { ...cleanUser, uid }, { merge: true });
         writeCount++;
       }
     }
@@ -863,33 +887,13 @@ async function migrateLocalDataToCloudOnce() {
     }
     localStorage.setItem('sikarcis_cloud_migrated_v2', '1');
   } catch (err) {
-    console.warn('Migrasi data lokal ke Cloud dilewati:', err);
+    safeDebugWarn('migrateLocalDataToCloudOnce', err);
   }
 }
 
 function ensureLocalDataSeeded() {
-  // 1. Pastikan Akun Default Admin tersedia di local users
-  const users = readLocalArray(LS_USERS_KEY);
-  const hasAdmin = users.some(
-    (u) => String(u.email).toLowerCase() === DEFAULT_ADMIN_ACCOUNT.email.toLowerCase()
-  );
-  if (!hasAdmin) {
-    users.unshift({
-      uid: 'local-admin-001',
-      nama: DEFAULT_ADMIN_ACCOUNT.nama,
-      nip: DEFAULT_ADMIN_ACCOUNT.nip,
-      unitTugas: DEFAULT_ADMIN_ACCOUNT.unitTugas,
-      noHp: DEFAULT_ADMIN_ACCOUNT.noHp,
-      email: DEFAULT_ADMIN_ACCOUNT.email.toLowerCase(),
-      password: DEFAULT_ADMIN_ACCOUNT.password,
-      role: 'admin',
-      status: 'approved',
-      createdAt: new Date().toISOString()
-    });
-    writeLocalArray(LS_USERS_KEY, users);
-  }
-
-  // 2. Auto-Seed 7 Master Jenis Fasilitas HANYA sekali jika penyimpanan lokal benar-benar baru
+  // Jangan membuat akun admin dengan sandi bawaan hardcoded di localStorage;
+  // akun lokal dikelola lewat halaman masuk atau pendaftaran aman dengan hash PBKDF2.
   let facilities = readLocalArray(LS_FACILITIES_KEY);
   const existingStocks = readLocalArray(LS_STOCK_KEY);
   const existingDist = readLocalArray(LS_DISTRIBUSI_KEY);
@@ -1020,22 +1024,27 @@ function refreshLocalState() {
     return getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt);
   });
 
-  const allLogs = readLocalArray(LS_LOGS_KEY).filter((l) => String(l.tahun || tahun) === tahun);
+  const allLogs =
+    state.currentUser?.role === 'admin'
+      ? readLocalArray(LS_LOGS_KEY).filter((l) => String(l.tahun || tahun) === tahun)
+      : [];
   state.logs = allLogs.sort((a, b) => getTimestampMillis(b.waktu) - getTimestampMillis(a.waktu));
 
-  const allUsers = readLocalArray(LS_USERS_KEY).map((u) => ({
-    ...u,
-    id: u.uid || u.id
-  }));
+  const allUsers =
+    state.currentUser?.role === 'admin'
+      ? readLocalArray(LS_USERS_KEY).map((u) => sanitizeUserRecord({ ...u, id: u.uid || u.id }))
+      : [];
   state.users = allUsers.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
-  if (state.currentUser && state.users.length > 0) {
-    const meLocal = state.users.find(
+  if (state.currentUser) {
+    const rawUsers = readLocalArray(LS_USERS_KEY);
+    const meLocal = rawUsers.find(
       (u) =>
         (u.uid && state.currentUser.uid && u.uid === state.currentUser.uid) ||
         String(u.email || '').toLowerCase() === String(state.currentUser.email || '').toLowerCase()
     );
     if (meLocal) {
-      state.currentUser = { ...state.currentUser, ...meLocal, uid: meLocal.uid || state.currentUser.uid };
+      const cleanMe = sanitizeUserRecord(meLocal);
+      state.currentUser = { ...state.currentUser, ...cleanMe, uid: cleanMe.uid || state.currentUser.uid };
     }
   }
 
@@ -1144,24 +1153,31 @@ function scheduleCloudReconnect() {
 }
 
 function applySyncedUsersState(items) {
-  state.users = items;
-  writeLocalArray(LS_USERS_KEY, items);
+  const sanitizedItems = (items || []).map((u) => sanitizeUserRecord(u));
+  const isAdmin = state.currentUser?.role === 'admin';
+  state.users = isAdmin ? sanitizedItems : [];
+  if (isAdmin && state.mode === 'local') {
+    // Dalam mode cloud jangan simpan daftar seluruh user ke localStorage
+  }
   state.loaded.users = true;
-  if (state.currentUser && items.length > 0) {
-    const me = items.find(
+  if (state.currentUser && sanitizedItems.length > 0) {
+    const me = sanitizedItems.find(
       (u) =>
         (u.uid && state.currentUser.uid && u.uid === state.currentUser.uid) ||
         String(u.email || '').toLowerCase() === String(state.currentUser.email || '').toLowerCase()
     );
     if (state.currentUser.role !== 'admin' && (!me || me.status !== 'approved')) {
       localStorage.removeItem(LS_SESSION_KEY);
+      if (state.mode === 'cloud' && auth) {
+        signOut(auth).catch(() => {});
+      }
       window.location.replace('./index.html');
       return false;
     }
     if (me) {
       state.currentUser = { ...state.currentUser, ...me, uid: me.uid || state.currentUser.uid };
       try {
-        localStorage.setItem(LS_SESSION_KEY, JSON.stringify(state.currentUser));
+        localStorage.setItem(LS_SESSION_KEY, JSON.stringify(toSessionSummary(state.currentUser)));
       } catch {
         // Abaikan quota storage error
       }
@@ -1175,21 +1191,31 @@ function applySyncedUsersState(items) {
 
 async function syncCloudDataSilently(force = false) {
   if (state.mode !== 'cloud' || !isFirebaseConfigured()) return;
+  if (!state.currentUser || !auth?.currentUser) return;
   if (state.sync.inFlight) return;
   if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
   state.sync.inFlight = true;
   const tahun = String(state.tahun);
   const seqAtStart = state.sync.mutationSeq;
+  const isAdmin = state.currentUser.role === 'admin';
+  const myUid = state.currentUser.uid;
 
   try {
-    const [facSnap, stockSnap, distSnap, logsSnap, usersSnap, reqSnap] = await Promise.all([
+    const distQuery = isAdmin
+      ? query(collection(db, COL_DISTRIBUSI), where('tahun', '==', tahun))
+      : query(collection(db, COL_DISTRIBUSI), where('userUid', '==', myUid));
+    const reqQuery = isAdmin
+      ? query(collection(db, COL_REQUESTS), where('tahun', '==', tahun))
+      : query(collection(db, COL_REQUESTS), where('userUid', '==', myUid));
+
+    const [facSnap, stockSnap, distSnap, logsSnap, usersOrSelfSnap, reqSnap] = await Promise.all([
       getDocs(collection(db, COL_FACILITIES)),
       getDocs(query(collection(db, COL_STOCK), where('tahun', '==', tahun))),
-      getDocs(query(collection(db, COL_DISTRIBUSI), where('tahun', '==', tahun))),
-      getDocs(query(collection(db, COL_LOGS), where('tahun', '==', tahun))),
-      getDocs(collection(db, COL_USERS)),
-      getDocs(query(collection(db, COL_REQUESTS), where('tahun', '==', tahun)))
+      getDocs(distQuery),
+      isAdmin ? getDocs(query(collection(db, COL_LOGS), where('tahun', '==', tahun))) : Promise.resolve(null),
+      isAdmin ? getDocs(collection(db, COL_USERS)) : getDoc(doc(db, COL_USERS, myUid)),
+      getDocs(reqQuery)
     ]);
 
     // Pastikan state.tahun belum berubah dan tidak ada mutasi baru yang berjalan saat fetch berlangsung
@@ -1203,18 +1229,26 @@ async function syncCloudDataSilently(force = false) {
       .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
     const distItems = distSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((d) => String(d.tahun || tahun) === tahun)
       .sort((a, b) => {
         const dCmp = String(b.tanggal || '').localeCompare(String(a.tanggal || ''));
         return dCmp !== 0 ? dCmp : getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt);
       });
-    const logItems = logsSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => getTimestampMillis(b.waktu) - getTimestampMillis(a.waktu));
-    const userItems = usersSnap.docs
-      .map((d) => ({ id: d.id, uid: d.id, ...d.data() }))
-      .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+    const logItems = logsSnap
+      ? logsSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => getTimestampMillis(b.waktu) - getTimestampMillis(a.waktu))
+      : [];
+    const userItems = isAdmin
+      ? usersOrSelfSnap.docs
+          .map((d) => sanitizeUserRecord({ id: d.id, uid: d.id, ...d.data() }))
+          .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt))
+      : usersOrSelfSnap && usersOrSelfSnap.exists()
+        ? [sanitizeUserRecord({ id: usersOrSelfSnap.id, uid: usersOrSelfSnap.id, ...usersOrSelfSnap.data() })]
+        : [];
     const reqItems = reqSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((r) => String(r.tahun || tahun) === tahun)
       .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
 
     let viewNeedsRefresh = false;
@@ -1248,14 +1282,16 @@ async function syncCloudDataSilently(force = false) {
       viewNeedsRefresh = true;
     }
 
-    const fpLogs = buildCollectionFingerprint(logItems);
-    if (fpLogs !== state.sync.fingerprints.logs) {
-      state.sync.fingerprints.logs = fpLogs;
-      state.logs = logItems;
-      writeLocalArray(LS_LOGS_KEY, logItems);
-      state.loaded.logs = true;
-      pruneSelectedLogIds();
-      renderAuditLogsUI();
+    if (isAdmin) {
+      const fpLogs = buildCollectionFingerprint(logItems);
+      if (fpLogs !== state.sync.fingerprints.logs) {
+        state.sync.fingerprints.logs = fpLogs;
+        state.logs = logItems;
+        writeLocalArray(LS_LOGS_KEY, logItems);
+        state.loaded.logs = true;
+        pruneSelectedLogIds();
+        renderAuditLogsUI();
+      }
     }
 
     const fpUsers = buildCollectionFingerprint(userItems);
@@ -1263,9 +1299,14 @@ async function syncCloudDataSilently(force = false) {
       state.sync.fingerprints.users = fpUsers;
       const keepSession = applySyncedUsersState(userItems);
       if (!keepSession) return;
-      populatePetugasDatalist();
-      renderUsersView();
-      renderDashboardAlerts();
+      if (isAdmin) {
+        populatePetugasDatalist();
+        renderUsersView();
+        renderDashboardAlerts();
+      } else {
+        populateUserRequestKarcisSelect();
+        renderUserPortalView();
+      }
     }
 
     const fpReq = buildCollectionFingerprint(reqItems);
@@ -1274,9 +1315,11 @@ async function syncCloudDataSilently(force = false) {
       state.requests = reqItems;
       writeLocalArray(LS_REQUESTS_KEY, reqItems);
       state.loaded.requests = true;
-      renderAdminRequestsQueue();
+      if (isAdmin) {
+        renderAdminRequestsQueue();
+        renderDashboardAlerts();
+      }
       renderUserPortalView();
-      renderDashboardAlerts();
     }
 
     checkInitialSkeletonDismiss();
@@ -1284,7 +1327,7 @@ async function syncCloudDataSilently(force = false) {
       renderAllViews();
     }
   } catch (err) {
-    console.warn('Sinkronisasi latar belakang tertunda:', err?.message || err);
+    safeDebugWarn('syncCloudDataSilently', err);
   } finally {
     state.sync.inFlight = false;
   }
@@ -1358,12 +1401,12 @@ function detachAllListeners() {
 
 function switchToLocalFallbackMode(reason = '') {
   if (isFirebaseConfigured()) {
-    console.warn('Koneksi Cloud terganggu sementara, menjadwalkan sinkronisasi ulang:', reason);
+    safeDebugWarn('switchToLocalFallbackMode:cloud-retry', { code: reason });
     scheduleCloudReconnect();
     return;
   }
   if (state.mode === 'local') return;
-  console.warn('Beralih otomatis ke penyimpanan lokal:', reason);
+  safeDebugWarn('switchToLocalFallbackMode:local');
   detachAllListeners();
   state.mode = 'local';
   refreshLocalState();
@@ -1378,22 +1421,24 @@ function attachRealtimeListeners() {
     return;
   }
 
+  if (!state.currentUser || !auth?.currentUser) return;
+
   state.sync.fingerprints = {};
-
-  // CLOUD FIRESTORE LISTENERS (Real-time + Auto-sync fallback)
   const tahun = String(state.tahun);
+  const isAdmin = state.currentUser.role === 'admin';
+  const myUid = state.currentUser.uid;
 
-  // 1. Listener karcis_facilities
+  // 1. Listener karcis_facilities (dapat dibaca Admin & User disetujui)
   state.unsubscribers.facilities = onSnapshot(
     collection(db, COL_FACILITIES),
     async (snapshot) => {
       if (!snapshot.empty) {
         state.cloudSeedChecked = true;
         markFacilitiesInitializedLocal();
-        if (!state.cloudMetaMarked && state.currentUser?.role === 'admin') {
+        if (!state.cloudMetaMarked && isAdmin) {
           markFacilitiesInitializedCloud();
         }
-      } else if (!state.cloudSeedChecked && !state.seedingInProgress) {
+      } else if (isAdmin && !state.cloudSeedChecked && !state.seedingInProgress) {
         const didSeed = await ensureFacilitiesSeededCloud();
         if (didSeed) return;
       }
@@ -1414,12 +1459,12 @@ function attachRealtimeListeners() {
       renderAllViews();
     },
     (err) => {
-      console.error('Error listener karcis_facilities:', err);
-      switchToLocalFallbackMode(err?.message || err?.code || 'karcis_facilities');
+      safeDebugWarn('listener:facilities', err);
+      scheduleCloudReconnect();
     }
   );
 
-  // 2. Listener karcis_stock
+  // 2. Listener karcis_stock (read-only bagi User untuk melihat ketersediaan seri karcis)
   const stockQ = query(collection(db, COL_STOCK), where('tahun', '==', tahun));
   state.unsubscribers.stocks = onSnapshot(
     stockQ,
@@ -1434,23 +1479,28 @@ function attachRealtimeListeners() {
       writeLocalArray(LS_STOCK_KEY, items);
       state.loaded.stocks = true;
       checkInitialSkeletonDismiss();
-      populateDistStockSelect();
+      if (isAdmin) populateDistStockSelect();
       renderAllViews();
     },
     (err) => {
-      console.error('Error listener karcis_stock:', err);
-      switchToLocalFallbackMode(err?.message || err?.code || 'karcis_stock');
+      safeDebugWarn('listener:stocks', err);
+      scheduleCloudReconnect();
     }
   );
 
-  // 3. Listener karcis_distribusi
-  const distQ = query(collection(db, COL_DISTRIBUSI), where('tahun', '==', tahun));
+  // 3. Listener karcis_distribusi (User HANYA membaca miliknya sendiri sesuai Security Rules)
+  const distQ = isAdmin
+    ? query(collection(db, COL_DISTRIBUSI), where('tahun', '==', tahun))
+    : query(collection(db, COL_DISTRIBUSI), where('userUid', '==', myUid));
   state.unsubscribers.distributions = onSnapshot(
     distQ,
     (snapshot) => {
       const items = [];
       snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...docSnap.data() });
+        const d = { id: docSnap.id, ...docSnap.data() };
+        if (String(d.tahun || tahun) === tahun) {
+          items.push(d);
+        }
       });
       items.sort((a, b) => {
         const dCmp = String(b.tanggal || '').localeCompare(String(a.tanggal || ''));
@@ -1465,69 +1515,96 @@ function attachRealtimeListeners() {
       renderAllViews();
     },
     (err) => {
-      console.error('Error listener karcis_distribusi:', err);
-      switchToLocalFallbackMode(err?.message || err?.code || 'karcis_distribusi');
-    }
-  );
-
-  // 4. Listener karcis_logs
-  const logsQ = query(collection(db, COL_LOGS), where('tahun', '==', tahun));
-  state.unsubscribers.logs = onSnapshot(
-    logsQ,
-    (snapshot) => {
-      const items = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      items.sort((a, b) => getTimestampMillis(b.waktu) - getTimestampMillis(a.waktu));
-      state.sync.fingerprints.logs = buildCollectionFingerprint(items);
-      state.logs = items;
-      writeLocalArray(LS_LOGS_KEY, items);
-      state.loaded.logs = true;
-      pruneSelectedLogIds();
-      checkInitialSkeletonDismiss();
-      renderAuditLogsUI();
-    },
-    (err) => {
-      console.error('Error listener karcis_logs:', err);
+      safeDebugWarn('listener:distribusi', err);
       scheduleCloudReconnect();
     }
   );
 
-  // 5. Listener karcis_users
-  state.unsubscribers.users = onSnapshot(
-    collection(db, COL_USERS),
-    (snapshot) => {
-      const items = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, uid: docSnap.id, ...docSnap.data() });
-      });
-      items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
-      state.sync.fingerprints.users = buildCollectionFingerprint(items);
-      if (!applySyncedUsersState(items)) return;
-      checkInitialSkeletonDismiss();
-      populatePetugasDatalist();
-      populateFacilitySelects();
-      renderUsersView();
-      renderDashboardAlerts();
-      if (state.currentUser?.role !== 'admin') {
-        renderUserPortalView();
+  // 4. Listener karcis_logs (Eksklusif Admin)
+  if (isAdmin) {
+    const logsQ = query(collection(db, COL_LOGS), where('tahun', '==', tahun));
+    state.unsubscribers.logs = onSnapshot(
+      logsQ,
+      (snapshot) => {
+        const items = [];
+        snapshot.forEach((docSnap) => {
+          items.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        items.sort((a, b) => getTimestampMillis(b.waktu) - getTimestampMillis(a.waktu));
+        state.sync.fingerprints.logs = buildCollectionFingerprint(items);
+        state.logs = items;
+        writeLocalArray(LS_LOGS_KEY, items);
+        state.loaded.logs = true;
+        pruneSelectedLogIds();
+        checkInitialSkeletonDismiss();
+        renderAuditLogsUI();
+      },
+      (err) => {
+        safeDebugWarn('listener:logs', err);
+        scheduleCloudReconnect();
       }
-    },
-    (err) => {
-      console.error('Error listener karcis_users:', err);
-      scheduleCloudReconnect();
-    }
-  );
+    );
+  } else {
+    state.logs = [];
+    state.loaded.logs = true;
+  }
 
-  // 6. Listener karcis_requests
-  const reqQ = query(collection(db, COL_REQUESTS), where('tahun', '==', tahun));
+  // 5. Listener karcis_users (Admin membaca daftar seluruh akun; User HANYA membaca profilnya sendiri)
+  if (isAdmin) {
+    state.unsubscribers.users = onSnapshot(
+      collection(db, COL_USERS),
+      (snapshot) => {
+        const items = [];
+        snapshot.forEach((docSnap) => {
+          items.push(sanitizeUserRecord({ id: docSnap.id, uid: docSnap.id, ...docSnap.data() }));
+        });
+        items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        state.sync.fingerprints.users = buildCollectionFingerprint(items);
+        if (!applySyncedUsersState(items)) return;
+        checkInitialSkeletonDismiss();
+        populatePetugasDatalist();
+        populateFacilitySelects();
+        renderUsersView();
+        renderDashboardAlerts();
+      },
+      (err) => {
+        safeDebugWarn('listener:users', err);
+        scheduleCloudReconnect();
+      }
+    );
+  } else {
+    state.unsubscribers.users = onSnapshot(
+      doc(db, COL_USERS, myUid),
+      (docSnap) => {
+        const items = docSnap.exists()
+          ? [sanitizeUserRecord({ id: docSnap.id, uid: docSnap.id, ...docSnap.data() })]
+          : [];
+        state.sync.fingerprints.users = buildCollectionFingerprint(items);
+        if (!applySyncedUsersState(items)) return;
+        checkInitialSkeletonDismiss();
+        populateFacilitySelects();
+        renderUserPortalView();
+      },
+      (err) => {
+        safeDebugWarn('listener:self-user', err);
+        scheduleCloudReconnect();
+      }
+    );
+  }
+
+  // 6. Listener karcis_requests (User HANYA membaca pengajuan miliknya sendiri)
+  const reqQ = isAdmin
+    ? query(collection(db, COL_REQUESTS), where('tahun', '==', tahun))
+    : query(collection(db, COL_REQUESTS), where('userUid', '==', myUid));
   state.unsubscribers.requests = onSnapshot(
     reqQ,
     (snapshot) => {
       const items = [];
       snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...docSnap.data() });
+        const r = { id: docSnap.id, ...docSnap.data() };
+        if (String(r.tahun || tahun) === tahun) {
+          items.push(r);
+        }
       });
       items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
       state.sync.fingerprints.requests = buildCollectionFingerprint(items);
@@ -1535,48 +1612,52 @@ function attachRealtimeListeners() {
       writeLocalArray(LS_REQUESTS_KEY, items);
       state.loaded.requests = true;
       checkInitialSkeletonDismiss();
-      renderAdminRequestsQueue();
+      if (isAdmin) {
+        renderAdminRequestsQueue();
+        renderDashboardAlerts();
+      }
       renderUserPortalView();
-      renderDashboardAlerts();
     },
     (err) => {
-      console.error('Error listener karcis_requests:', err);
+      safeDebugWarn('listener:requests', err);
       scheduleCloudReconnect();
     }
   );
 
-  // 7. Listener karcis_settings/signatories (Sinkronisasi Pejabat Penanda Tangan Desktop <-> Android)
-  state.unsubscribers.settings = onSnapshot(
-    doc(db, COL_SETTINGS, 'signatories'),
-    (docSnap) => {
-      if (!docSnap.exists()) return;
-      const data = docSnap.data() || {};
-      const cfg = { ...DEFAULT_SIGNATORIES, ...data };
-      try {
-        localStorage.setItem(LS_SIGNATORIES_KEY, JSON.stringify(cfg));
-      } catch {}
-      const fieldMap = {
-        'sig-instansi': cfg.instansi,
-        'sig-kota': cfg.kota,
-        'sig-mengetahui-jabatan': cfg.mengetahuiJabatan,
-        'sig-mengetahui-nama': cfg.mengetahuiNama,
-        'sig-mengetahui-nip': cfg.mengetahuiNip,
-        'sig-pengelola-jabatan': cfg.pengelolaJabatan,
-        'sig-pengelola-nama': cfg.pengelolaNama,
-        'sig-pengelola-nip': cfg.pengelolaNip
-      };
-      Object.entries(fieldMap).forEach(([id, val]) => {
-        const el = document.getElementById(id);
-        if (el && document.activeElement !== el) {
-          el.value = val || '';
-        }
-      });
-      applySignatoriesToPrintDOM(cfg);
-    },
-    () => {
-      // Abaikan jika dokumen pengaturan belum dibuat
-    }
-  );
+  // 7. Listener karcis_settings/signatories (Eksklusif Admin)
+  if (isAdmin) {
+    state.unsubscribers.settings = onSnapshot(
+      doc(db, COL_SETTINGS, 'signatories'),
+      (docSnap) => {
+        if (!docSnap.exists()) return;
+        const data = docSnap.data() || {};
+        const cfg = { ...DEFAULT_SIGNATORIES, ...data };
+        try {
+          localStorage.setItem(LS_SIGNATORIES_KEY, JSON.stringify(cfg));
+        } catch {}
+        const fieldMap = {
+          'sig-instansi': cfg.instansi,
+          'sig-kota': cfg.kota,
+          'sig-mengetahui-jabatan': cfg.mengetahuiJabatan,
+          'sig-mengetahui-nama': cfg.mengetahuiNama,
+          'sig-mengetahui-nip': cfg.mengetahuiNip,
+          'sig-pengelola-jabatan': cfg.pengelolaJabatan,
+          'sig-pengelola-nama': cfg.pengelolaNama,
+          'sig-pengelola-nip': cfg.pengelolaNip
+        };
+        Object.entries(fieldMap).forEach(([id, val]) => {
+          const el = document.getElementById(id);
+          if (el && document.activeElement !== el) {
+            el.value = val || '';
+          }
+        });
+        applySignatoriesToPrintDOM(cfg);
+      },
+      () => {
+        // Abaikan jika dokumen pengaturan belum dibuat
+      }
+    );
+  }
 
   startAutoSyncLoop();
 }
@@ -1642,6 +1723,43 @@ function applyUserProfileHeaderUI() {
   }
 }
 
+function removeAdminDomForRegularUser() {
+  const adminDomIds = [
+    'admin-nav-group',
+    'admin-audit-group',
+    'btn-topbar-lowstock',
+    'view-dashboard',
+    'view-distribusi',
+    'view-stok',
+    'view-fasilitas',
+    'view-users',
+    'view-laporan',
+    'modal-approve-request',
+    'modal-reject-request',
+    'modal-notifications',
+    'modal-logs',
+    'modal-facility',
+    'modal-user-facilities',
+    'modal-admin-create-user'
+  ];
+  adminDomIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  });
+}
+
+function getRequestedRouteView() {
+  try {
+    if (typeof location === 'undefined') return '';
+    const params = new URLSearchParams(location.search || '');
+    const qView = sanitizePlainText(params.get('view') || '', { maxLen: 32 }).toLowerCase();
+    const hView = sanitizePlainText(String(location.hash || '').replace(/^#\/?/, ''), { maxLen: 32 }).toLowerCase();
+    return qView || hView || '';
+  } catch {
+    return '';
+  }
+}
+
 function applyRoleAccessUI() {
   const user = state.currentUser;
   if (!user) return;
@@ -1653,19 +1771,32 @@ function applyRoleAccessUI() {
   const userNav = document.getElementById('user-nav-group');
   const adminAudit = document.getElementById('admin-audit-group');
   const topbarLowstockBtn = document.getElementById('btn-topbar-lowstock');
+  const requestedView = getRequestedRouteView();
 
   if (isAdmin) {
     if (adminNav) adminNav.classList.remove('hidden');
     if (adminAudit) adminAudit.classList.remove('hidden');
     if (topbarLowstockBtn) topbarLowstockBtn.classList.remove('hidden');
     if (userNav) userNav.classList.add('hidden');
-    switchView('dashboard');
+    const validAdminViews = ['dashboard', 'distribusi', 'stok', 'fasilitas', 'users', 'laporan'];
+    switchView(validAdminViews.includes(requestedView) ? requestedView : 'dashboard');
   } else {
-    // ROLE USER / PETUGAS: Hanya boleh akses Portal Petugas (Permintaan & Retur Seri)
-    if (adminNav) adminNav.classList.add('hidden');
-    if (adminAudit) adminAudit.classList.add('hidden');
-    if (topbarLowstockBtn) topbarLowstockBtn.classList.add('hidden');
+    // ROLE USER / PETUGAS: Hapus komponen Admin dari DOM & blokir rute Admin
+    removeAdminDomForRegularUser();
     if (userNav) userNav.classList.remove('hidden');
+    if (requestedView && requestedView !== 'portal-user') {
+      showToast(
+        'error',
+        'Akses Rute Ditolak (Khusus Administrator)',
+        'Halaman tersebut hanya dapat diakses oleh Administrator.'
+      );
+      try {
+        const cleanUrl = new URL(location.href);
+        cleanUrl.searchParams.delete('view');
+        cleanUrl.hash = '';
+        history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+      } catch {}
+    }
     switchView('portal-user');
   }
 }
@@ -1706,6 +1837,7 @@ export function switchView(viewName) {
 
   // Proteksi navigasi: User hanya boleh membuka 'portal-user'
   if (state.currentUser.role !== 'admin' && viewName !== 'portal-user') {
+    showToast('error', 'Akses Ditolak (Khusus Administrator)', 'Akun Petugas hanya dapat mengakses Portal Petugas.');
     viewName = 'portal-user';
   }
 
@@ -2219,7 +2351,7 @@ function renderDashboardAlerts() {
   if (totalPendingReqs > 0) {
     const subParts = [];
     if (pendingTicketCount > 0) subParts.push(`${pendingTicketCount} ajuan karcis baru`);
-    if (pendingReturCount > 0) subParts.push(`${pendingReturCount} ajuan pengembalian`);
+    if (pendingReturCount > 0) subParts.push(`${pendingReturCount} ajuan setoran & sisa`);
     cards.push(`
       <div class="rounded-2xl bg-blue-50 border border-blue-200 p-4 flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
@@ -2250,9 +2382,23 @@ function renderDashboardKPIs() {
   if (kpiStokUtama) kpiStokUtama.textContent = stokBdl.shortFormatted;
   if (kpiStokSub) kpiStokSub.textContent = `${formatNumber(totalSisaStok)} Lembar tersedia`;
 
-  // 2. Total Karcis Terjual & Retur
-  const totalTerjual = state.distributions.reduce((sum, d) => sum + (Number(d.jumlahTerjual) || 0), 0);
-  const totalRetur = state.distributions.reduce((sum, d) => sum + (Number(d.jumlahRetur) || 0), 0);
+  // 2. Total Karcis Terpakai & Dikembalikan (hanya dihitung dari karcis yang sudah disetorkan)
+  let totalTerjual = 0;
+  let totalRetur = 0;
+  let totalLunas = 0;
+  let totalBelum = 0;
+
+  state.distributions.forEach((d) => {
+    if (d.statusSetoran === 'Lunas Setor') {
+      totalTerjual += Number(d.jumlahTerjual) || 0;
+      totalRetur += Number(d.jumlahRetur) || 0;
+      totalLunas += Number(d.totalNominal) || 0;
+    } else {
+      const heldQty = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
+      totalBelum += heldQty * (Number(d.tarifSatuan) || 0);
+    }
+  });
+
   const terjualBdl = toBendelLembar(totalTerjual);
   const kpiTerjualUtama = document.getElementById('kpi-terjual-utama');
   const kpiTerjualSub = document.getElementById('kpi-terjual-sub');
@@ -2261,22 +2407,11 @@ function renderDashboardKPIs() {
     kpiTerjualSub.textContent = `${terjualBdl.shortFormatted} • Retur: ${formatNumber(totalRetur)} Lbr`;
   }
 
-  // 3. Realisasi Pendapatan Retribusi
-  let totalLunas = 0;
-  let totalBelum = 0;
-  state.distributions.forEach((d) => {
-    const nom = Number(d.totalNominal) || 0;
-    if (d.statusSetoran === 'Lunas Setor') {
-      totalLunas += nom;
-    } else {
-      totalBelum += nom;
-    }
-  });
-  const totalPendapatan = totalLunas + totalBelum;
+  // 3. Realisasi Pendapatan Retribusi (hanya total nilai yang sudah disetorkan oleh User)
   const kpiPendapatanUtama = document.getElementById('kpi-pendapatan-utama');
   const kpiPendapatanLunas = document.getElementById('kpi-pendapatan-lunas');
   const kpiPendapatanBelum = document.getElementById('kpi-pendapatan-belum');
-  if (kpiPendapatanUtama) kpiPendapatanUtama.textContent = formatRupiah(totalPendapatan);
+  if (kpiPendapatanUtama) kpiPendapatanUtama.textContent = formatRupiah(totalLunas);
   if (kpiPendapatanLunas) kpiPendapatanLunas.textContent = formatRupiah(totalLunas);
   if (kpiPendapatanBelum) kpiPendapatanBelum.textContent = formatRupiah(totalBelum);
 
@@ -2307,7 +2442,7 @@ function updateCharts() {
   const monthlyNominal = new Array(12).fill(0);
 
   state.distributions.forEach((d) => {
-    if (!d.tanggal) return;
+    if (d.statusSetoran !== 'Lunas Setor' || !d.tanggal) return;
     const parts = String(d.tanggal).split('-');
     if (parts.length >= 2) {
       const mIdx = parseInt(parts[1], 10) - 1;
@@ -2396,6 +2531,7 @@ function updateCharts() {
   });
 
   state.distributions.forEach((d) => {
+    if (d.statusSetoran !== 'Lunas Setor') return;
     const item = facStatsMap.get(d.facilityId) || {
       nama: d.jenisFasilitas || 'Lainnya',
       lembar: 0,
@@ -2480,6 +2616,8 @@ const ACTION_LABELS = {
   DISTRIBUSI_KARCIS: 'Karcis Keluar',
   HAPUS_DISTRIBUSI: 'Hapus Pengeluaran',
   RETUR_REKONSILIASI: 'Retur / Setor',
+  AJUAN_SETORAN_KARCIS: 'Ajuan Setoran Karcis',
+  SETUJUI_SETORAN_KARCIS: 'Setoran Disetujui',
   AJUAN_RETUR_KARCIS: 'Ajuan Pengembalian',
   SETUJUI_RETUR_KARCIS: 'Pengembalian Disetujui',
   TOLAK_RETUR_KARCIS: 'Pengembalian Ditolak',
@@ -2602,8 +2740,8 @@ async function handleDeleteLogs(rawIds) {
         : `${uniqueIds.length} catatan riwayat aktivitas terpilih telah dihapus.`
     );
   } catch (err) {
-    console.error('Gagal menghapus riwayat aktivitas:', err);
-    showToast('error', 'Gagal Menghapus Riwayat', err.message || 'Terjadi kesalahan saat menghapus riwayat.');
+    safeDebugWarn('handleDeleteLogs', err);
+    showToast('error', 'Gagal Menghapus Riwayat', getSafeErrorMessage(err, 'Terjadi kesalahan saat menghapus riwayat.'));
   }
 }
 
@@ -3033,17 +3171,21 @@ async function handleUserFacilitiesSubmit(e) {
     if (state.mode === 'cloud') {
       await updateDoc(doc(db, COL_USERS, uid), {
         ...updatePayload,
+        password: deleteField(),
+        updatedAt: serverTimestamp(),
         ...(isApprove ? { verifiedAt: serverTimestamp() } : {})
       });
     } else {
       const users = readLocalArray(LS_USERS_KEY);
       const idx = users.findIndex((u) => (u.uid || u.id) === uid);
       if (idx !== -1) {
-        users[idx] = {
+        const updated = {
           ...users[idx],
           ...updatePayload,
           ...(isApprove ? { verifiedAt: new Date().toISOString() } : {})
         };
+        delete updated.password;
+        users[idx] = updated;
         writeLocalArray(LS_USERS_KEY, users);
       }
       refreshLocalState();
@@ -3061,8 +3203,8 @@ async function handleUserFacilitiesSubmit(e) {
       `${userObj.nama} ditugaskan pada: ${allowedFacilityNames.join(', ')}.`
     );
   } catch (err) {
-    console.error('Gagal menyimpan fasilitas petugas:', err);
-    showToast('error', 'Gagal Menyimpan', err.message || 'Terjadi kesalahan saat menyimpan fasilitas petugas.');
+    safeDebugWarn('handleUserFacilitiesSubmit', err);
+    showToast('error', 'Gagal Menyimpan', getSafeErrorMessage(err, 'Terjadi kesalahan saat menyimpan fasilitas petugas.'));
   }
 }
 
@@ -3081,8 +3223,8 @@ async function handleAdminCreateUserSubmit(e) {
   e.preventDefault();
   if (!requireAdmin('mendaftarkan akun petugas baru')) return;
 
-  const nama = (document.getElementById('admin-new-user-nama')?.value || '').trim().replace(/\s+/g, ' ');
-  const unitTugas = (document.getElementById('admin-new-user-unit')?.value || '').trim();
+  const nama = sanitizePlainText(document.getElementById('admin-new-user-nama')?.value || '', { maxLen: 80 });
+  const unitTugas = sanitizePlainText(document.getElementById('admin-new-user-unit')?.value || '', { maxLen: 100 });
   const password = document.getElementById('admin-new-user-password')?.value || '';
   const checkedInputs = Array.from(
     document.querySelectorAll('#admin-new-user-facilities input[name="admin-new-user-fac-check"]:checked')
@@ -3092,8 +3234,13 @@ async function handleAdminCreateUserSubmit(e) {
     showToast('warning', 'Data Belum Lengkap', 'Isi nama lengkap petugas dan unit/lokasi tugas.');
     return;
   }
-  if (password.length < 6) {
-    showToast('warning', 'Kata Sandi Terlalu Pendek', 'Kata sandi minimal 6 karakter.');
+  if (!/^[a-zA-Z0-9\s.,'-]{2,80}$/.test(nama)) {
+    showToast('warning', 'Nama Tidak Valid', 'Masukkan nama petugas 2-80 karakter yang valid.');
+    return;
+  }
+  const pwCheck = validatePasswordStrength(password);
+  if (!pwCheck.valid) {
+    showToast('warning', 'Kata Sandi Belum Memenuhi Syarat', pwCheck.message);
     return;
   }
   if (checkedInputs.length === 0) {
@@ -3108,48 +3255,70 @@ async function handleAdminCreateUserSubmit(e) {
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '.')
       .replace(/^\.+|\.+$/g, '') || 'petugas';
-  const email = `${slug}@petugas.sikarcis.id`;
+  const email = sanitizeEmailInput(`${slug}@petugas.sikarcis.id`);
 
   const duplicate = state.users.some(
     (u) =>
       String(u.nama || '').trim().toLowerCase() === nama.toLowerCase() ||
-      String(u.email || '').trim().toLowerCase() === email.toLowerCase()
+      sanitizeEmailInput(u.email) === email
   );
   if (duplicate) {
     showToast('warning', 'Nama Sudah Terdaftar', `Akun dengan nama "${nama}" sudah terdaftar.`);
     return;
   }
 
-  const allowedFacilityIds = checkedInputs.map((el) => el.value);
-  const allowedFacilityNames = checkedInputs.map((el) => el.getAttribute('data-fac-name') || '').filter(Boolean);
-  const newUid = generateId('usr');
-  const userPayload = {
-    uid: newUid,
-    nama,
-    nip: '-',
-    unitTugas,
-    noHp: '-',
-    email,
-    password,
-    role: 'user',
-    status: 'approved',
-    allowedFacilityIds,
-    allowedFacilityNames,
-    verifiedBy: state.currentUser.email
-  };
+  const allowedFacilityIds = checkedInputs.map((el) => sanitizePlainText(el.value, { maxLen: 100 })).filter(Boolean);
+  const allowedFacilityNames = checkedInputs
+    .map((el) => sanitizePlainText(el.getAttribute('data-fac-name') || '', { maxLen: 120 }))
+    .filter(Boolean);
 
   try {
     if (state.mode === 'cloud') {
+      const secAuth = getSecondaryAuth();
+      if (!secAuth) {
+        throw createSafeUserError('Layanan autentikasi cloud belum siap.');
+      }
+      const cred = await createUserWithEmailAndPassword(secAuth, email, password);
+      const newUid = cred.user.uid;
+      await signOut(secAuth).catch(() => {});
+
       await setDoc(doc(db, COL_USERS, newUid), {
-        ...userPayload,
+        uid: newUid,
+        nama,
+        nip: '-',
+        unitTugas,
+        noHp: '-',
+        email,
+        loginType: 'nama',
+        role: 'user',
+        status: 'approved',
+        allowedFacilityIds,
+        allowedFacilityNames,
+        verifiedBy: state.currentUser.email,
         createdAt: serverTimestamp(),
         verifiedAt: serverTimestamp()
       });
     } else {
+      const newUid = generateId('usr');
+      const salt = generateSaltHex(16);
+      const { hash } = await hashPasswordLocal(password, salt);
       const users = readLocalArray(LS_USERS_KEY);
       users.unshift({
-        ...userPayload,
+        uid: newUid,
         id: newUid,
+        nama,
+        nip: '-',
+        unitTugas,
+        noHp: '-',
+        email,
+        loginType: 'nama',
+        passwordHash: hash,
+        passwordSalt: salt,
+        role: 'user',
+        status: 'approved',
+        allowedFacilityIds,
+        allowedFacilityNames,
+        verifiedBy: state.currentUser.email,
         createdAt: new Date().toISOString(),
         verifiedAt: new Date().toISOString()
       });
@@ -3169,8 +3338,8 @@ async function handleAdminCreateUserSubmit(e) {
       `Akun "${nama}" aktif dengan fasilitas: ${allowedFacilityNames.join(', ')}.`
     );
   } catch (err) {
-    console.error('Gagal mendaftarkan akun petugas:', err);
-    showToast('error', 'Gagal Mendaftarkan Akun', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleAdminCreateUserSubmit', err);
+    showToast('error', 'Gagal Mendaftarkan Akun', getSafeErrorMessage(err, 'Gagal mendaftarkan akun petugas.'));
   }
 }
 
@@ -3182,6 +3351,10 @@ async function handleUserStatusDecision(uid, newStatus) {
   }
   const userObj = state.users.find((u) => (u.uid || u.id) === uid);
   if (!userObj) return;
+  if (isAdminEmail(userObj.email) || userObj.role === 'admin' || uid === state.currentUser?.uid) {
+    showToast('warning', 'Tidak Dapat Diubah', 'Status akun Administrator utama tidak dapat dinonaktifkan.');
+    return;
+  }
 
   const isApprove = false;
   const confirmed = await showConfirmModal({
@@ -3199,7 +3372,9 @@ async function handleUserStatusDecision(uid, newStatus) {
     if (state.mode === 'cloud') {
       await updateDoc(doc(db, COL_USERS, uid), {
         status: newStatus,
+        password: deleteField(),
         verifiedBy: state.currentUser.email,
+        updatedAt: serverTimestamp(),
         verifiedAt: serverTimestamp()
       });
     } else {
@@ -3209,6 +3384,7 @@ async function handleUserStatusDecision(uid, newStatus) {
         users[idx].status = newStatus;
         users[idx].verifiedBy = state.currentUser.email;
         users[idx].verifiedAt = new Date().toISOString();
+        delete users[idx].password;
         writeLocalArray(LS_USERS_KEY, users);
       }
       refreshLocalState();
@@ -3225,8 +3401,8 @@ async function handleUserStatusDecision(uid, newStatus) {
       `Akun ${userObj.nama} kini berstatus ${isApprove ? 'AKTIF' : 'DITOLAK / NONAKTIF'}.`
     );
   } catch (err) {
-    console.error('Gagal memperbarui status akun:', err);
-    showToast('error', 'Gagal Memperbarui Akun', err.message || 'Terjadi kesalahan saat menyimpan status akun.');
+    safeDebugWarn('handleUserStatusDecision', err);
+    showToast('error', 'Gagal Memperbarui Akun', getSafeErrorMessage(err, 'Terjadi kesalahan saat menyimpan status akun.'));
   }
 }
 
@@ -3286,8 +3462,8 @@ async function handleDeleteUser(uid) {
       `Akun "${userObj.nama}" telah dihapus dan tidak tampil lagi di daftar Akun Petugas.`
     );
   } catch (err) {
-    console.error('Gagal menghapus akun petugas:', err);
-    showToast('error', 'Gagal Menghapus Akun', err.message || 'Terjadi kesalahan saat menghapus akun petugas.');
+    safeDebugWarn('handleDeleteUser', err);
+    showToast('error', 'Gagal Menghapus Akun', getSafeErrorMessage(err, 'Terjadi kesalahan saat menghapus akun petugas.'));
   }
 }
 
@@ -3298,22 +3474,20 @@ async function handleDeleteUser(uid) {
 function getMyRequests() {
   if (!state.currentUser) return [];
   const uid = state.currentUser.uid;
-  const email = String(state.currentUser.email || '').toLowerCase();
+  const email = sanitizeEmailInput(state.currentUser.email);
   return state.requests.filter(
-    (r) => r.userUid === uid || String(r.userEmail || '').toLowerCase() === email
+    (r) => r.userUid === uid || (!r.userUid && sanitizeEmailInput(r.userEmail) === email)
   );
 }
 
 function getMyDistributions() {
   if (!state.currentUser) return [];
   const uid = state.currentUser.uid;
-  const email = String(state.currentUser.email || '').toLowerCase();
-  const nama = String(state.currentUser.nama || '').toLowerCase();
+  const email = sanitizeEmailInput(state.currentUser.email);
 
   return state.distributions.filter((d) => {
     if (d.userUid && d.userUid === uid) return true;
-    if (d.userEmail && String(d.userEmail).toLowerCase() === email) return true;
-    if (nama && String(d.penerima || '').toLowerCase().includes(nama)) return true;
+    if (!d.userUid && d.userEmail && sanitizeEmailInput(d.userEmail) === email) return true;
     return false;
   });
 }
@@ -3353,10 +3527,18 @@ function renderUserPortalView() {
   const myDists = getMyDistributions();
 
   const pendingReqs = myReqs.filter((r) => r.statusPermintaan === 'Menunggu').length;
-  const totalDiterima = myDists.reduce((s, d) => s + (Number(d.jumlahKeluar) || 0), 0);
-  const totalTerpakai = myDists.reduce((s, d) => s + (Number(d.jumlahTerjual) || 0), 0);
-  const totalRetur = myDists.reduce((s, d) => s + (Number(d.jumlahRetur) || 0), 0);
-  const totalNominal = myDists.reduce((s, d) => s + (Number(d.totalNominal) || 0), 0);
+  // Total Karcis Diterima: hanya karcis yang masih dipegang Petugas saat ini (Belum Setor)
+  const heldDists = myDists.filter((d) => d.statusSetoran !== 'Lunas Setor');
+  // Karcis Terpakai & Nominal: hanya karcis yang sudah disetorkan (Lunas Setor)
+  const depositedDists = myDists.filter((d) => d.statusSetoran === 'Lunas Setor');
+
+  const totalDiterima = heldDists.reduce(
+    (s, d) => s + Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0)),
+    0
+  );
+  const totalTerpakai = depositedDists.reduce((s, d) => s + (Number(d.jumlahTerjual) || 0), 0);
+  const totalRetur = depositedDists.reduce((s, d) => s + (Number(d.jumlahRetur) || 0), 0);
+  const totalNominal = depositedDists.reduce((s, d) => s + (Number(d.totalNominal) || 0), 0);
 
   const elPending = document.getElementById('user-kpi-pending');
   const elDiterima = document.getElementById('user-kpi-diterima');
@@ -3367,14 +3549,14 @@ function renderUserPortalView() {
 
   if (elPending) elPending.textContent = `${pendingReqs} Pengajuan`;
   if (elDiterima) elDiterima.textContent = `${formatNumber(totalDiterima)} Lembar`;
-  if (elDiterimaBdl) elDiterimaBdl.textContent = formatBendelLembarDinas(totalDiterima);
+  if (elDiterimaBdl) elDiterimaBdl.textContent = `${formatBendelLembarDinas(totalDiterima)} (Dipegang Saat Ini)`;
   if (elTerpakai) elTerpakai.textContent = `${formatNumber(totalTerpakai)} Lembar`;
-  if (elNominal) elNominal.textContent = `Nilai: ${formatRupiah(totalNominal)}`;
+  if (elNominal) elNominal.textContent = `Sudah Disetor: ${formatRupiah(totalNominal)}`;
   if (elRetur) elRetur.textContent = `${formatNumber(totalRetur)} Lembar`;
 
   populateUserReturBatchSelect(myDists);
 
-  // 1. Render Tabel Karcis Diterima & Pengembalian Sisa Karcis Sesuai Nomor Seri
+  // 1. Render Tabel Karcis Diterima & Status Setoran Karcis
   const distBody = document.getElementById('user-dist-table-body');
   const distMobile = document.getElementById('user-dist-mobile-cards');
 
@@ -3391,21 +3573,31 @@ function renderUserPortalView() {
     } else {
       distBody.innerHTML = myDists
         .map((d) => {
-          const alreadyReturned = (Number(d.jumlahRetur) || 0) > 0;
-          const sisaBisaRetur = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
           const isLunas = d.statusSetoran === 'Lunas Setor';
+          const isPendingSetoran = !isLunas && hasPendingSetoranForDist(d.id);
+          const alreadyReturned = (Number(d.jumlahRetur) || 0) > 0;
+          const heldQty = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
+          const displayTerjualQty = isLunas ? Number(d.jumlahTerjual) || 0 : 0;
+          const displayNominal = isLunas ? Number(d.totalNominal) || 0 : 0;
+
           const statusPill = isLunas
             ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Lunas Setor</span>'
+            : isPendingSetoran
+            ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">Menunggu Verifikasi</span>'
             : '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Belum Setor</span>';
 
           const actionBtn =
-            sisaBisaRetur <= 0 || isLunas
+            heldQty <= 0 || isLunas || isPendingSetoran
               ? `<button type="button" data-open-retur="${escapeHtml(d.id)}" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition">
                   Lihat Detail Seri
                 </button>`
-              : `<button type="button" data-open-retur="${escapeHtml(d.id)}" class="px-3.5 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-2xs transition">
-                  ${alreadyReturned ? 'Kembalikan Lagi' : 'Kembalikan Sisa Karcis'}
+              : `<button type="button" data-open-retur="${escapeHtml(d.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
+                  Setor Karcis
                 </button>`;
+
+          const terpakaiHtml = isLunas
+            ? `<span class="inline-block max-w-full break-all font-mono-seri font-semibold text-emerald-700 text-xs">${escapeHtml(d.seriTerjual || '-')}</span>`
+            : `<span class="text-xs text-slate-400 italic">${isPendingSetoran ? 'Menunggu verifikasi Admin' : 'Belum disetorkan'}</span>`;
 
           return `
             <tr class="hover:bg-slate-50/80 transition">
@@ -3419,14 +3611,14 @@ function renderUserPortalView() {
                 <p class="text-[11px] text-slate-500 mt-0.5">${formatNumber(d.jumlahKeluar)} Lembar</p>
               </td>
               <td class="py-3 px-3.5 align-top portal-safe-wrap">
-                <span class="inline-block max-w-full break-all font-mono-seri font-semibold text-emerald-700 text-xs">${escapeHtml(d.seriTerjual || d.seriKeluar)}</span>
-                <p class="text-[11px] text-slate-500 mt-0.5">Terpakai: <strong>${formatNumber(d.jumlahTerjual)} Lembar</strong></p>
+                ${terpakaiHtml}
+                <p class="text-[11px] text-slate-500 mt-0.5">Terpakai: <strong>${formatNumber(displayTerjualQty)} Lembar</strong></p>
               </td>
               <td class="py-3 px-3.5 align-top portal-safe-wrap">
                 <span class="inline-block max-w-full break-all font-mono-seri font-semibold ${alreadyReturned ? 'text-amber-700' : 'text-slate-400'} text-xs">${escapeHtml(d.seriRetur || '-')}</span>
                 <p class="text-[11px] text-slate-500 mt-0.5">Sisa Dikembalikan: <strong>${formatNumber(d.jumlahRetur || 0)} Lembar</strong></p>
               </td>
-              <td class="py-3 px-3.5 text-right font-extrabold text-emerald-700 tabular-nums align-top whitespace-nowrap">${formatRupiah(d.totalNominal)}</td>
+              <td class="py-3 px-3.5 text-right font-extrabold text-emerald-700 tabular-nums align-top whitespace-nowrap">${formatRupiah(displayNominal)}</td>
               <td class="py-3 px-3.5 text-center align-top whitespace-nowrap">${statusPill}</td>
               <td class="py-3 px-3.5 text-right align-top whitespace-nowrap">${actionBtn}</td>
             </tr>
@@ -3436,10 +3628,18 @@ function renderUserPortalView() {
 
       distMobile.innerHTML = myDists
         .map((d) => {
-          const alreadyReturned = (Number(d.jumlahRetur) || 0) > 0;
-          const sisaBisaRetur = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
           const isLunas = d.statusSetoran === 'Lunas Setor';
-          const locked = sisaBisaRetur <= 0 || isLunas;
+          const isPendingSetoran = !isLunas && hasPendingSetoranForDist(d.id);
+          const heldQty = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
+          const locked = heldQty <= 0 || isLunas || isPendingSetoran;
+          const displayTerjualQty = isLunas ? Number(d.jumlahTerjual) || 0 : 0;
+          const displayNominal = isLunas ? Number(d.totalNominal) || 0 : 0;
+          const statusLabel = isLunas ? 'Lunas Setor' : isPendingSetoran ? 'Menunggu Verifikasi' : 'Belum Setor';
+          const statusCls = isLunas
+            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+            : isPendingSetoran
+            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+            : 'bg-amber-50 text-amber-800 border border-amber-200';
           return `
             <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-white overflow-hidden portal-safe-wrap">
               <div class="flex flex-wrap items-start justify-between gap-2 min-w-0">
@@ -3447,23 +3647,19 @@ function renderUserPortalView() {
                   <p class="font-bold text-slate-900 text-sm break-words">${escapeHtml(d.jenisFasilitas)}</p>
                   <p class="text-xs text-slate-500 break-words">${formatDateShort(d.tanggal)} • ${formatRupiah(d.tarifSatuan)} / lembar</p>
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                  d.statusSetoran === 'Lunas Setor'
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
-                }">${escapeHtml(d.statusSetoran)}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusCls}">${escapeHtml(statusLabel)}</span>
               </div>
               <div class="rounded-lg bg-slate-50 p-2.5 text-xs space-y-1 font-mono-seri portal-safe-wrap">
                 <p class="break-words">Diterima: <strong class="text-blue-700 break-all">${escapeHtml(d.seriKeluar)}</strong> (${formatNumber(d.jumlahKeluar)} Lembar)</p>
-                <p class="break-words">Terpakai: <strong class="text-emerald-700 break-all">${escapeHtml(d.seriTerjual)}</strong> (${formatNumber(d.jumlahTerjual)} Lembar)</p>
+                <p class="break-words">Terpakai: <strong class="text-emerald-700 break-all">${isLunas ? escapeHtml(d.seriTerjual || '-') : 'Belum disetorkan'}</strong> (${formatNumber(displayTerjualQty)} Lembar)</p>
                 <p class="break-words">Dikembalikan: <strong class="text-amber-700 break-all">${escapeHtml(d.seriRetur || '-')}</strong> (${formatNumber(d.jumlahRetur || 0)} Lembar)</p>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <span class="font-extrabold text-emerald-700 text-sm">${formatRupiah(d.totalNominal)}</span>
+                <span class="font-extrabold text-emerald-700 text-sm">${formatRupiah(displayNominal)}</span>
                 <button type="button" data-open-retur="${escapeHtml(d.id)}" class="px-3 py-1.5 rounded-xl ${
-                  locked ? 'bg-slate-100 text-slate-700' : 'bg-blue-700 text-white'
+                  locked ? 'bg-slate-100 text-slate-700' : 'bg-emerald-600 text-white'
                 } text-xs font-bold shrink-0">
-                  ${locked ? 'Detail Seri' : alreadyReturned ? 'Kembalikan Lagi' : 'Kembalikan Sisa Karcis'}
+                  ${locked ? 'Detail Seri' : 'Setor Karcis'}
                 </button>
               </div>
             </div>
@@ -3473,7 +3669,7 @@ function renderUserPortalView() {
     }
   }
 
-  // 2. Render Tabel Status Pengajuan & Pengembalian Saya
+  // 2. Render Tabel Status Pengajuan & Setoran Saya
   const reqBody = document.getElementById('user-requests-table-body');
   const reqMobile = document.getElementById('user-requests-mobile-cards');
 
@@ -3481,30 +3677,48 @@ function renderUserPortalView() {
     if (myReqs.length === 0) {
       reqBody.innerHTML = `
         <tr>
-          <td colspan="6" class="py-8 text-center text-slate-400">Belum ada pengajuan permintaan atau pengembalian karcis.</td>
+          <td colspan="6" class="py-8 text-center text-slate-400">Belum ada pengajuan permintaan atau setoran karcis.</td>
         </tr>
       `;
-      reqMobile.innerHTML = `<div class="py-6 text-center text-slate-400 text-xs">Belum ada pengajuan karcis atau pengembalian.</div>`;
+      reqMobile.innerHTML = `<div class="py-6 text-center text-slate-400 text-xs">Belum ada pengajuan atau setoran karcis.</div>`;
     } else {
       reqBody.innerHTML = myReqs
         .map((r) => {
+          const isSetoran = isSetoranPengajuan(r);
           const isRetur = isReturPengajuan(r);
           const bdl = toBendelLembar(r.jumlahDiminta);
-          const typePill = isRetur
+          const typePill = isSetoran
+            ? '<span class="inline-block mb-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">Setoran &amp; Sisa</span>'
+            : isRetur
             ? '<span class="inline-block mb-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Pengembalian Karcis</span>'
             : '<span class="inline-block mb-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">Permintaan Karcis</span>';
+
+          const jmlColHtml = isSetoran
+            ? `<span class="font-bold text-emerald-700">Pakai ${formatNumber(r.jumlahDigunakan ?? 0)} Lbr (${formatRupiah(r.nominalSetoran || 0)})</span>
+               <span class="block text-[11px] text-amber-700">Sisa kembali: ${formatNumber(r.jumlahSisaDikembalikan ?? 0)} Lbr</span>`
+            : `<span class="font-bold text-slate-900">${formatNumber(r.jumlahDiminta)} Lembar</span>
+               <span class="block text-[11px] text-slate-500">(${bdl.shortFormatted})</span>`;
 
           let badge = '';
           let infoSeri = '';
           if (r.statusPermintaan === 'Disetujui') {
             badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Disetujui Admin</span>';
-            infoSeri = `<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono-seri font-bold text-xs">${escapeHtml(r.seriDiberikan || r.seriReturDiajukan || '-')}</span>`;
+            if (isSetoran) {
+              infoSeri = `<div class="space-y-0.5">
+                <span class="inline-block px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono-seri font-bold text-xs">Pakai: ${escapeHtml(r.seriDigunakan || '-')}</span>
+                ${Number(r.jumlahSisaDikembalikan) > 0 ? `<span class="block text-[11px] font-mono-seri text-amber-800">Sisa: ${escapeHtml(r.seriDiberikan || r.seriReturDiajukan || '-')}</span>` : ''}
+              </div>`;
+            } else {
+              infoSeri = `<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono-seri font-bold text-xs">${escapeHtml(r.seriDiberikan || r.seriReturDiajukan || '-')}</span>`;
+            }
           } else if (r.statusPermintaan === 'Ditolak') {
             badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">Ditolak</span>';
             infoSeri = `<span class="text-xs text-rose-600 font-medium">Alasan: ${escapeHtml(r.alasanPenolakan || 'Ditolak Admin')}</span>`;
           } else {
             badge = '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">Menunggu Admin</span>';
-            infoSeri = isRetur
+            infoSeri = isSetoran
+              ? `<span class="text-xs text-emerald-700 font-mono-seri">Menunggu verifikasi setoran (${escapeHtml(r.seriReturDiajukan || '-')})</span>`
+              : isRetur
               ? `<span class="text-xs text-amber-700 font-mono-seri">${escapeHtml(r.seriReturDiajukan || 'Menunggu verifikasi pengembalian')}</span>`
               : '<span class="text-xs text-slate-400 italic">Menunggu alokasi nomor seri oleh Admin</span>';
           }
@@ -3516,10 +3730,7 @@ function renderUserPortalView() {
                 ${typePill}
                 <p class="font-bold text-slate-900 break-words">${escapeHtml(r.jenisFasilitas)}${r.kodeSeriDiminta ? ` <span class="text-xs font-mono-seri text-blue-700">[Seri ${escapeHtml(r.kodeSeriDiminta)}]</span>` : ''}</p>
               </td>
-              <td class="py-3 px-3.5 tabular-nums align-top whitespace-nowrap">
-                <span class="font-bold text-slate-900">${formatNumber(r.jumlahDiminta)} Lembar</span>
-                <span class="block text-[11px] text-slate-500">(${bdl.shortFormatted})</span>
-              </td>
+              <td class="py-3 px-3.5 tabular-nums align-top whitespace-nowrap">${jmlColHtml}</td>
               <td class="py-3 px-3.5 text-slate-600 align-top max-w-[220px] portal-safe-wrap break-words">${escapeHtml(r.catatan || '-')}</td>
               <td class="py-3 px-3.5 text-center align-top whitespace-nowrap">${badge}</td>
               <td class="py-3 px-3.5 align-top portal-safe-wrap break-words">${infoSeri}</td>
@@ -3530,12 +3741,13 @@ function renderUserPortalView() {
 
       reqMobile.innerHTML = myReqs
         .map((r) => {
+          const isSetoran = isSetoranPengajuan(r);
           const isRetur = isReturPengajuan(r);
           return `
           <div class="rounded-xl border border-slate-200 p-3.5 space-y-1.5 bg-white overflow-hidden portal-safe-wrap">
             <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <div class="min-w-0 flex-1">
-                <span class="text-[10px] font-bold ${isRetur ? 'text-amber-700' : 'text-blue-700'}">${isRetur ? 'Pengembalian' : 'Permintaan'}</span>
+                <span class="text-[10px] font-bold ${isSetoran ? 'text-emerald-700' : isRetur ? 'text-amber-700' : 'text-blue-700'}">${isSetoran ? 'Setoran & Sisa' : isRetur ? 'Pengembalian' : 'Permintaan'}</span>
                 <p class="font-bold text-slate-900 text-xs break-words">${escapeHtml(r.jenisFasilitas)}${r.kodeSeriDiminta ? ` (Seri ${escapeHtml(r.kodeSeriDiminta)})` : ''}</p>
               </div>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
@@ -3546,11 +3758,15 @@ function renderUserPortalView() {
                   : 'bg-amber-100 text-amber-800'
               }">${escapeHtml(r.statusPermintaan)}</span>
             </div>
-            <p class="text-xs text-slate-600 break-words">${formatDateShort(r.tanggalPermintaan)} • <strong>${formatNumber(r.jumlahDiminta)} Lembar</strong></p>
+            <p class="text-xs text-slate-600 break-words">${formatDateShort(r.tanggalPermintaan)} • ${
+              isSetoran
+                ? `<strong>Pakai ${formatNumber(r.jumlahDigunakan ?? 0)} Lbr (${formatRupiah(r.nominalSetoran || 0)})</strong> • Sisa ${formatNumber(r.jumlahSisaDikembalikan ?? 0)} Lbr`
+                : `<strong>${formatNumber(r.jumlahDiminta)} Lembar</strong>`
+            }</p>
             <p class="text-[11px] text-slate-500 break-words">Keterangan: ${escapeHtml(r.catatan || '-')}</p>
             ${
-              r.seriDiberikan || r.seriReturDiajukan
-                ? `<p class="text-xs font-mono-seri font-bold text-blue-700 break-all">Seri: ${escapeHtml(r.seriDiberikan || r.seriReturDiajukan)}</p>`
+              r.seriDiberikan || r.seriReturDiajukan || r.seriDigunakan
+                ? `<p class="text-xs font-mono-seri font-bold text-blue-700 break-all">Seri: ${escapeHtml(isSetoran ? `${r.seriDigunakan || '-'} | Sisa: ${r.seriDiberikan || r.seriReturDiajukan || '-'}` : r.seriDiberikan || r.seriReturDiajukan)}</p>`
                 : ''
             }
             ${
@@ -3566,51 +3782,124 @@ function renderUserPortalView() {
   }
 }
 
+export function calculateSetoranBreakdown(distObj, jumlahDigunakanInput) {
+  const jumlahKeluar = Number(distObj.jumlahKeluar) || 0;
+  const prevRetur = Number(distObj.jumlahRetur) || 0;
+  const heldQty = Math.max(0, jumlahKeluar - prevRetur);
+  const used = Math.max(0, Math.min(heldQty, Math.floor(Number(jumlahDigunakanInput) || 0)));
+  const sisa = heldQty - used;
+  const tarif = Number(distObj.tarifSatuan) || 0;
+  const totalNominal = used * tarif;
+
+  const parsed = parseSeriRange(distObj.seriKeluar);
+  if (!parsed) {
+    const newTotalRetur = prevRetur + sisa;
+    return {
+      jumlahKeluar,
+      heldQty,
+      jumlahTerjual: used,
+      jumlahSisa: sisa,
+      newTotalRetur,
+      totalNominal,
+      seriTerjual: used > 0 ? `${formatNumber(used)} Lembar` : 'Habis Dikembalikan (0 Terpakai)',
+      seriSisa: sisa > 0 ? `${formatNumber(sisa)} Lembar` : '-',
+      seriTotalRetur: newTotalRetur > 0 ? `${formatNumber(newTotalRetur)} Lembar` : '-',
+      returnStart: null,
+      returnEnd: null,
+      kodeHuruf: ''
+    };
+  }
+
+  const { kodeHuruf, start, end } = parsed;
+  const activeStart = start;
+  const activeEnd = end - prevRetur;
+
+  const seriTerjual =
+    used > 0
+      ? formatSeriRange(kodeHuruf, activeStart, activeStart + used - 1)
+      : 'Habis Dikembalikan (0 Terpakai)';
+
+  let seriSisa = '-';
+  let returnStart = null;
+  let returnEnd = null;
+  if (sisa > 0) {
+    returnStart = activeStart + used;
+    returnEnd = activeEnd;
+    seriSisa = formatSeriRange(kodeHuruf, returnStart, returnEnd);
+  }
+
+  const newTotalRetur = prevRetur + sisa;
+  const seriTotalRetur =
+    newTotalRetur > 0 ? formatSeriRange(kodeHuruf, end - newTotalRetur + 1, end) : '-';
+
+  return {
+    jumlahKeluar,
+    heldQty,
+    jumlahTerjual: used,
+    jumlahSisa: sisa,
+    newTotalRetur,
+    totalNominal,
+    seriTerjual,
+    seriSisa,
+    seriTotalRetur,
+    returnStart,
+    returnEnd,
+    kodeHuruf
+  };
+}
+
+function hasPendingSetoranForDist(distId) {
+  if (!distId) return false;
+  return state.requests.some(
+    (r) => isReturPengajuan(r) && r.statusPermintaan === 'Menunggu' && r.distribusiId === distId
+  );
+}
+
 function populateUserReturBatchSelect(myDistsArg) {
   const selectEl = document.getElementById('user-retur-batch');
   if (!selectEl) return;
 
   const prevVal = selectEl.value;
   const myDists = Array.isArray(myDistsArg) ? myDistsArg : getMyDistributions();
-  const returnableDists = myDists.filter(
+  const depositableDists = myDists.filter(
     (d) =>
-      (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0) - getPendingReturCountForDist(d.id) > 0 &&
-      d.statusSetoran !== 'Lunas Setor'
+      d.statusSetoran !== 'Lunas Setor' &&
+      !hasPendingSetoranForDist(d.id) &&
+      (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0) > 0
   );
 
   selectEl.innerHTML = '';
 
-  if (returnableDists.length === 0) {
+  if (depositableDists.length === 0) {
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
-    emptyOpt.textContent = '-- Belum ada karcis diterima yang dapat dikembalikan --';
+    emptyOpt.textContent = '-- Belum ada karcis dipegang yang perlu disetorkan --';
     selectEl.appendChild(emptyOpt);
   } else {
     const defaultOpt = document.createElement('option');
     defaultOpt.value = '';
-    defaultOpt.textContent = '-- Pilih Karcis yang Akan Dikembalikan --';
+    defaultOpt.textContent = '-- Pilih Karcis yang Akan Disetorkan --';
     selectEl.appendChild(defaultOpt);
 
-    returnableDists.forEach((d) => {
+    depositableDists.forEach((d) => {
       const prevRetur = Number(d.jumlahRetur) || 0;
-      const pendingRetur = getPendingReturCountForDist(d.id);
-      const sisa = Math.max(0, (Number(d.jumlahKeluar) || 0) - prevRetur - pendingRetur);
+      const heldQty = Math.max(0, (Number(d.jumlahKeluar) || 0) - prevRetur);
       const parsed = parseSeriRange(d.seriKeluar);
-      const sisaSeriRange =
-        parsed && sisa > 0
-          ? formatSeriRange(parsed.kodeHuruf, parsed.start, parsed.end - (prevRetur + pendingRetur))
+      const heldSeriRange =
+        parsed && heldQty > 0
+          ? formatSeriRange(parsed.kodeHuruf, parsed.start, parsed.end - prevRetur)
           : d.seriKeluar;
       const opt = document.createElement('option');
       opt.value = `dist:${d.id}`;
-      opt.textContent = `${d.jenisFasilitas} • Seri ${sisaSeriRange} (${formatNumber(sisa)} Lembar)`;
+      opt.textContent = `${d.jenisFasilitas} • Seri ${heldSeriRange} (${formatNumber(heldQty)} Lbr • ${formatRupiah(d.tarifSatuan)}/lbr)`;
       selectEl.appendChild(opt);
     });
   }
 
   if (prevVal && Array.from(selectEl.options).some((o) => o.value === prevVal)) {
     selectEl.value = prevVal;
-  } else if (returnableDists.length === 1) {
-    selectEl.value = `dist:${returnableDists[0].id}`;
+  } else if (depositableDists.length === 1) {
+    selectEl.value = `dist:${depositableDists[0].id}`;
   }
 
   updateUserDirectReturPreview();
@@ -3623,46 +3912,47 @@ function updateUserDirectReturPreview() {
   if (!selectEl || !jmlInput || !summaryEl) return;
 
   const val = selectEl.value || '';
-  const jml = Math.max(0, parseInt(jmlInput.value || '0', 10) || 0);
 
   if (val.startsWith('dist:')) {
     const distId = val.slice(5);
     const distObj = state.distributions.find((d) => d.id === distId);
     if (!distObj) {
-      summaryEl.textContent = 'Pilih karcis yang ingin dikembalikan.';
+      summaryEl.textContent = 'Pilih batch karcis yang masih Anda pegang untuk disetorkan.';
       return;
     }
+
     const prevRetur = Number(distObj.jumlahRetur) || 0;
-    const pendingRetur = getPendingReturCountForDist(distObj.id);
-    const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur - pendingRetur);
-    jmlInput.max = String(maxCanReturn);
+    const heldQty = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur);
+    jmlInput.min = '0';
+    jmlInput.max = String(heldQty);
 
     const parsed = parseSeriRange(distObj.seriKeluar);
     const kodeHuruf = parsed?.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
+    const heldSeri =
+      parsed && heldQty > 0
+        ? formatSeriRange(kodeHuruf, parsed.start, parsed.end - prevRetur)
+        : distObj.seriKeluar;
 
-    if (jml <= 0) {
-      const availableSeri =
-        parsed && maxCanReturn > 0
-          ? formatSeriRange(kodeHuruf, parsed.start, parsed.end - (prevRetur + pendingRetur))
-          : distObj.seriKeluar;
-      summaryEl.innerHTML = `Karcis dipilih: <strong>${escapeHtml(distObj.jenisFasilitas)}</strong> • Seri aktif: <strong class="font-mono-seri">${escapeHtml(availableSeri)}</strong> (Maksimal dikembalikan: <strong>${formatNumber(maxCanReturn)} Lembar</strong>)${
-        pendingRetur > 0 ? ` • Menunggu Admin: ${formatNumber(pendingRetur)} Lembar` : ''
-      }`;
+    const rawStr = String(jmlInput.value ?? '').trim();
+    if (rawStr === '') {
+      summaryEl.innerHTML = `Karcis dipilih: <strong>${escapeHtml(distObj.jenisFasilitas)}</strong> • Dipegang: <strong class="font-mono-seri">${escapeHtml(heldSeri)}</strong> (<strong>${formatNumber(heldQty)} Lembar</strong> • ${formatRupiah(distObj.tarifSatuan)}/lbr). Masukkan jumlah lembar terpakai (0 s/d ${formatNumber(heldQty)}).`;
       return;
     }
 
-    const effectiveAdd = Math.min(maxCanReturn, jml);
-    const totalAfterThis = prevRetur + pendingRetur + effectiveAdd;
-    const thisReturnStart = parsed ? parsed.end - totalAfterThis + 1 : 1;
-    const thisReturnEnd = parsed ? parsed.end - (prevRetur + pendingRetur) : effectiveAdd;
-    const seriDikembalikan = parsed
-      ? formatSeriRange(kodeHuruf, thisReturnStart, thisReturnEnd)
-      : `${formatNumber(effectiveAdd)} Lembar`;
+    const rawNum = parseInt(rawStr, 10);
+    const clampedUsed = Number.isNaN(rawNum) ? 0 : Math.max(0, Math.min(heldQty, rawNum));
+    const calc = calculateSetoranBreakdown(distObj, clampedUsed);
 
-    summaryEl.innerHTML = `Seri yang Dikembalikan: <strong class="font-mono-seri text-amber-900">${escapeHtml(seriDikembalikan)}</strong> (<strong>${formatNumber(effectiveAdd)} Lembar</strong> / ${formatBendelLembarDinas(effectiveAdd)})`;
+    const sisaInfoHtml =
+      calc.jumlahSisa > 0
+        ? `Sisa Dikembalikan ke Admin: <strong class="font-mono-seri text-amber-800">${escapeHtml(calc.seriSisa)}</strong> (<strong>${formatNumber(calc.jumlahSisa)} Lembar</strong>)`
+        : 'Sisa Dikembalikan: <strong class="text-emerald-700">0 Lembar (Habis Terpakai)</strong>';
+
+    summaryEl.innerHTML = `Terpakai: <strong>${formatNumber(calc.jumlahTerjual)} Lembar</strong> (<span class="font-mono-seri">${escapeHtml(calc.seriTerjual)}</span>) • Nominal Setoran: <strong class="text-emerald-800">${formatRupiah(calc.totalNominal)}</strong> • ${sisaInfoHtml}`;
   } else {
+    jmlInput.min = '0';
     jmlInput.removeAttribute('max');
-    summaryEl.textContent = 'Pilih karcis yang pernah diterima dan masukkan jumlah lembar yang akan dikembalikan.';
+    summaryEl.textContent = 'Pilih batch karcis aktif lalu masukkan jumlah lembar yang terjual / digunakan untuk menghitung nominal setoran dan sisa pengembalian.';
   }
 }
 
@@ -3675,83 +3965,69 @@ function getPendingReturCountForDist(distId) {
         r.statusPermintaan === 'Menunggu' &&
         r.distribusiId === distId
     )
-    .reduce((sum, r) => sum + (Number(r.jumlahDiminta) || 0), 0);
+    .reduce((sum, r) => sum + (Number(r.jumlahSisaDikembalikan ?? r.jumlahDiminta) || 0), 0);
 }
 
-async function submitPetugasReturPengajuan({
-  returMode,
-  distObj = null,
-  facObj = null,
-  lembar,
-  catatan = ''
-}) {
-  const namaPetugas = state.currentUser.nama || state.currentUser.email || 'Petugas';
-  const unitPetugas = state.currentUser.unitTugas || 'Petugas Lapangan';
+async function submitPetugasSetoranPengajuan({ distObj, jumlahDigunakan, catatan = '' }) {
+  if (!distObj) return false;
 
-  let facilityId = '';
-  let jenisFasilitas = '';
-  let tarifSatuan = 0;
-  let distribusiId = '';
-  let seriKeluarAsal = '';
-  let seriReturDiajukan = '';
-
-  if (returMode === 'dist' && distObj) {
-    const prevRetur = Number(distObj.jumlahRetur) || 0;
-    const pendingRetur = getPendingReturCountForDist(distObj.id);
-    const maxCanReturn = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur - pendingRetur);
-    if (lembar > maxCanReturn) {
-      showToast(
-        'warning',
-        'Melebihi Sisa Karcis',
-        pendingRetur > 0
-          ? `Maksimal ${formatNumber(maxCanReturn)} lembar (ada ${formatNumber(pendingRetur)} lembar yang sedang menunggu persetujuan Admin).`
-          : `Jumlah pengembalian maksimal untuk batch ini adalah ${formatNumber(maxCanReturn)} lembar.`
-      );
-      return false;
-    }
-
-    const parsed = parseSeriRange(distObj.seriKeluar);
-    const kodeHuruf = parsed?.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
-    const totalAfterApprove = prevRetur + pendingRetur + lembar;
-    const thisStart = parsed ? parsed.end - totalAfterApprove + 1 : 1;
-    const thisEnd = parsed ? parsed.end - (prevRetur + pendingRetur) : lembar;
-
-    facilityId = distObj.facilityId || '';
-    jenisFasilitas = distObj.jenisFasilitas || '';
-    tarifSatuan = Number(distObj.tarifSatuan) || 0;
-    distribusiId = distObj.id;
-    seriKeluarAsal = distObj.seriKeluar || '';
-    seriReturDiajukan = parsed ? formatSeriRange(kodeHuruf, thisStart, thisEnd) : `${formatNumber(lembar)} Lembar`;
-  } else if (returMode === 'fac' && facObj) {
-    const kodeHuruf = String(facObj.kodeDefault || suggestKodeFromFacilityName(facObj.namaFasilitas)).toUpperCase();
-    facilityId = facObj.id;
-    jenisFasilitas = facObj.namaFasilitas;
-    tarifSatuan = Number(facObj.tarifSatuan) || 0;
-    seriReturDiajukan = `${kodeHuruf} (${formatNumber(lembar)} Lembar)`;
-  } else {
+  if (distObj.statusSetoran === 'Lunas Setor') {
+    showToast('warning', 'Sudah Lunas Setor', 'Batch karcis ini sudah disetorkan ke Admin.');
+    return false;
+  }
+  if (hasPendingSetoranForDist(distObj.id)) {
+    showToast('warning', 'Menunggu Verifikasi Admin', 'Ajuan setoran untuk batch karcis ini sudah dikirim dan masih menunggu persetujuan Admin.');
     return false;
   }
 
+  const prevRetur = Number(distObj.jumlahRetur) || 0;
+  const heldQty = Math.max(0, (Number(distObj.jumlahKeluar) || 0) - prevRetur);
+  if (heldQty <= 0) {
+    showToast('warning', 'Tidak Ada Karcis Dipegang', 'Batch karcis ini sudah tidak memiliki lembar tersisa untuk disetor.');
+    return false;
+  }
+  if (jumlahDigunakan < 0 || jumlahDigunakan > heldQty) {
+    showToast(
+      'warning',
+      'Melebihi Jumlah Dipegang',
+      `Jumlah lembar digunakan harus antara 0 hingga ${formatNumber(heldQty)} lembar sesuai karcis yang masih Anda pegang.`
+    );
+    return false;
+  }
+
+  const calc = calculateSetoranBreakdown(distObj, jumlahDigunakan);
+  const namaPetugas = state.currentUser.nama || state.currentUser.email || 'Petugas';
+  const unitPetugas = state.currentUser.unitTugas || 'Petugas Lapangan';
+
+  const autoCatatan =
+    calc.jumlahSisa > 0
+      ? `Setoran ${formatNumber(calc.jumlahTerjual)} lbr (${formatRupiah(calc.totalNominal)}), sisa ${formatNumber(calc.jumlahSisa)} lbr dikembalikan ke Admin`
+      : `Setoran penuh ${formatNumber(calc.jumlahTerjual)} lbr (${formatRupiah(calc.totalNominal)}) — habis terpakai`;
+
   const payload = {
     tahun: String(state.tahun),
-    jenisPengajuan: 'RETUR',
-    returMode,
+    jenisPengajuan: 'SETORAN',
+    returMode: 'dist',
     tanggalPermintaan: getTodayISO(),
-    facilityId,
-    jenisFasilitas,
-    tarifSatuan,
-    jumlahDiminta: lembar,
-    catatan: catatan || `Ajuan pengembalian ${formatNumber(lembar)} lembar oleh ${namaPetugas}`,
+    facilityId: distObj.facilityId || '',
+    jenisFasilitas: distObj.jenisFasilitas || '',
+    tarifSatuan: Number(distObj.tarifSatuan) || 0,
+    jumlahDiminta: heldQty,
+    jumlahDigunakan: calc.jumlahTerjual,
+    jumlahSisaDikembalikan: calc.jumlahSisa,
+    nominalSetoran: calc.totalNominal,
+    seriDigunakan: calc.seriTerjual,
+    catatan: catatan || autoCatatan,
     userUid: state.currentUser.uid || '',
     userEmail: state.currentUser.email || '',
     namaPemohon: namaPetugas,
     unitTugas: unitPetugas,
     statusPermintaan: 'Menunggu',
-    seriKeluarAsal,
-    seriReturDiajukan,
+    seriKeluarAsal: distObj.seriKeluar || '',
+    seriReturDiajukan: calc.jumlahSisa > 0 ? calc.seriSisa : 'Habis Terpakai (0 Sisa)',
     seriDiberikan: '',
     alasanPenolakan: '',
-    distribusiId
+    distribusiId: distObj.id
   };
 
   if (state.mode === 'cloud') {
@@ -3762,7 +4038,7 @@ async function submitPetugasReturPengajuan({
   } else {
     const reqs = readLocalArray(LS_REQUESTS_KEY);
     reqs.unshift({
-      id: generateId('req_ret'),
+      id: generateId('req_str'),
       ...payload,
       createdAt: new Date().toISOString()
     });
@@ -3771,15 +4047,19 @@ async function submitPetugasReturPengajuan({
   }
 
   await logActivity(
-    'AJUAN_RETUR_KARCIS',
-    `Petugas ${namaPetugas} mengajukan pengembalian ${formatNumber(lembar)} lembar karcis ${jenisFasilitas} (${seriReturDiajukan}) kepada Admin.`
+    'AJUAN_SETORAN_KARCIS',
+    `Petugas ${namaPetugas} mengajukan setoran ${formatNumber(calc.jumlahTerjual)} lbr ${payload.jenisFasilitas} (${formatRupiah(calc.totalNominal)})${
+      calc.jumlahSisa > 0 ? ` dan mengembalikan sisa ${formatNumber(calc.jumlahSisa)} lbr (${calc.seriSisa})` : ''
+    }.`
   );
   notifyCrossTabSync('requests');
 
   showToast(
     'success',
-    'Ajuan Pengembalian Terkirim',
-    `Pengajuan pengembalian ${formatNumber(lembar)} lembar karcis ${jenisFasilitas} telah dikirim ke notifikasi Admin.`
+    'Ajuan Setoran Karcis Terkirim',
+    `Setoran ${formatNumber(calc.jumlahTerjual)} lembar (${formatRupiah(calc.totalNominal)})${
+      calc.jumlahSisa > 0 ? ` dan pengembalian sisa ${formatNumber(calc.jumlahSisa)} lembar` : ''
+    } menunggu verifikasi Admin.`
   );
   return true;
 }
@@ -3792,48 +4072,34 @@ async function handleUserDirectReturSubmit(e) {
   const jmlInput = document.getElementById('user-retur-jumlah-input');
   const catatanInput = document.getElementById('user-retur-catatan-input');
 
-  const val = selectEl?.value || '';
-  const lembar = parseInt(jmlInput?.value || '0', 10);
-  const catatan = (catatanInput?.value || '').trim();
+  const val = sanitizePlainText(selectEl?.value || '', { maxLen: 120 });
+  const rawJmlStr = String(jmlInput?.value ?? '').trim();
+  const jumlahDigunakan = rawJmlStr === '' ? null : sanitizePositiveInt(rawJmlStr, { min: 0, max: 100000 });
+  const catatan = sanitizePlainText(catatanInput?.value || '', { maxLen: 250 });
 
-  if (!val) {
-    showToast('warning', 'Karcis Belum Dipilih', 'Pilih batch atau jenis karcis yang akan dikembalikan ke Admin.');
+  if (!val || !val.startsWith('dist:')) {
+    showToast('warning', 'Karcis Belum Dipilih', 'Pilih batch karcis yang masih Anda pegang untuk disetorkan.');
     return;
   }
-  if (!Number.isInteger(lembar) || lembar <= 0) {
-    showToast('warning', 'Jumlah Lembar Tidak Valid', 'Masukkan jumlah lembar karcis yang dikembalikan (minimal 1 lembar).');
+  if (jumlahDigunakan === null) {
+    showToast('warning', 'Jumlah Lembar Tidak Valid', 'Masukkan jumlah lembar karcis yang digunakan (angka 0 atau lebih).');
     return;
   }
 
   try {
-    let submitted = false;
-    if (val.startsWith('dist:')) {
-      const distId = val.slice(5);
-      const distObj = state.distributions.find((d) => d.id === distId);
-      if (!distObj) {
-        showToast('error', 'Data Tidak Ditemukan', 'Batch distribusi karcis tidak ditemukan.');
-        return;
-      }
-      submitted = await submitPetugasReturPengajuan({
-        returMode: 'dist',
-        distObj,
-        lembar,
-        catatan
-      });
-    } else if (val.startsWith('fac:')) {
-      const facId = val.slice(4);
-      const fac = state.facilities.find((f) => f.id === facId);
-      if (!fac) {
-        showToast('error', 'Fasilitas Tidak Ditemukan', 'Pilih jenis fasilitas karcis yang valid.');
-        return;
-      }
-      submitted = await submitPetugasReturPengajuan({
-        returMode: 'fac',
-        facObj: fac,
-        lembar,
-        catatan
-      });
+    const distId = val.slice(5);
+    const myDists = getMyDistributions();
+    const distObj = myDists.find((d) => d.id === distId);
+    if (!distObj) {
+      showToast('error', 'Data Tidak Ditemukan', 'Batch distribusi karcis milik Anda tidak ditemukan.');
+      return;
     }
+
+    const submitted = await submitPetugasSetoranPengajuan({
+      distObj,
+      jumlahDigunakan,
+      catatan
+    });
 
     if (submitted) {
       if (jmlInput) jmlInput.value = '';
@@ -3841,8 +4107,8 @@ async function handleUserDirectReturSubmit(e) {
       updateUserDirectReturPreview();
     }
   } catch (err) {
-    console.error('Gagal mengirim ajuan pengembalian karcis petugas:', err);
-    showToast('error', 'Gagal Mengirim Ajuan Pengembalian', err.message || 'Terjadi kesalahan saat menyimpan pengajuan pengembalian.');
+    safeDebugWarn('handleUserDirectReturSubmit', err);
+    showToast('error', 'Gagal Mengirim Setoran', getSafeErrorMessage(err, 'Terjadi kesalahan saat mengirim setoran karcis.'));
   }
 }
 
@@ -3850,10 +4116,9 @@ async function handleUserRequestSubmit(e) {
   e.preventDefault();
   if (!state.currentUser) return;
 
-  const tanggal = document.getElementById('req-tanggal')?.value || getTodayISO();
+  const tanggal = sanitizePlainText(document.getElementById('req-tanggal')?.value || getTodayISO(), { maxLen: 20 });
   const rawKarcisVal = document.getElementById('req-facility')?.value || '';
-  const jumlah = parseInt(document.getElementById('req-jumlah')?.value || '0', 10);
-  const catatan = (document.getElementById('req-catatan')?.value || '').trim();
+  const jumlah = sanitizePositiveInt(document.getElementById('req-jumlah')?.value || '0', { min: 1, max: 100000 });
 
   if (!rawKarcisVal) {
     showToast('warning', 'Karcis Belum Dipilih', 'Silakan pilih karcis berdasarkan seri yang tersedia.');
@@ -3868,8 +4133,8 @@ async function handleUserRequestSubmit(e) {
     showToast('error', 'Fasilitas Tidak Diizinkan', 'Anda hanya dapat mengajukan karcis sesuai fasilitas yang ditentukan Admin.');
     return;
   }
-  if (!Number.isInteger(jumlah) || jumlah <= 0) {
-    showToast('warning', 'Jumlah Tidak Valid', 'Masukkan jumlah lembar karcis yang diminta (minimal 1 lembar).');
+  if (!jumlah) {
+    showToast('warning', 'Jumlah Tidak Valid', 'Masukkan jumlah lembar karcis yang diminta (1 - 100.000 lembar).');
     return;
   }
   if (jumlah > selectedGroup.sisaStok) {
@@ -3878,10 +4143,6 @@ async function handleUserRequestSubmit(e) {
       'Melebihi Sisa Stok Seri',
       `Sisa stok untuk ${selectedGroup.namaFasilitas} Seri ${selectedGroup.kodeHuruf} adalah ${formatNumber(selectedGroup.sisaStok)} lembar.`
     );
-    return;
-  }
-  if (!catatan) {
-    showToast('warning', 'Keterangan Tugas Wajib Diisi', 'Tuliskan lokasi jaga atau shift tugas Anda.');
     return;
   }
 
@@ -3893,7 +4154,7 @@ async function handleUserRequestSubmit(e) {
     kodeSeriDiminta: selectedGroup.kodeHuruf,
     tarifSatuan: Number(selectedGroup.tarifSatuan) || 0,
     jumlahDiminta: jumlah,
-    catatan,
+    catatan: '',
     userUid: state.currentUser.uid,
     userEmail: state.currentUser.email,
     namaPemohon: state.currentUser.nama || state.currentUser.email,
@@ -3938,8 +4199,8 @@ async function handleUserRequestSubmit(e) {
       `Pengajuan ${formatNumber(jumlah)} lembar karcis ${selectedGroup.namaFasilitas} (Seri ${selectedGroup.kodeHuruf}) menunggu persetujuan Admin.`
     );
   } catch (err) {
-    console.error('Gagal mengirim permintaan karcis:', err);
-    showToast('error', 'Gagal Mengirim Permintaan', err.message || 'Terjadi kesalahan saat menyimpan pengajuan.');
+    safeDebugWarn('handleUserRequestSubmit', err);
+    showToast('error', 'Gagal Mengirim Permintaan', getSafeErrorMessage(err, 'Terjadi kesalahan saat menyimpan pengajuan.'));
   }
 }
 
@@ -3997,7 +4258,7 @@ function renderAdminRequestsQueue() {
     listBody.innerHTML = `
       <div class="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
         <p class="text-sm font-semibold text-slate-700">Belum Ada Pemberitahuan Baru</p>
-        <p class="text-xs text-slate-500 mt-1">Ajuan karcis baru atau ajuan pengembalian karcis dari petugas akan tampil di sini.</p>
+        <p class="text-xs text-slate-500 mt-1">Ajuan karcis baru atau ajuan setoran &amp; pengembalian sisa karcis dari petugas akan tampil di sini.</p>
       </div>
     `;
     return;
@@ -4005,22 +4266,49 @@ function renderAdminRequestsQueue() {
 
   listBody.innerHTML = displayed
     .map((r) => {
+      const isSetoran = isSetoranPengajuan(r);
       const isRetur = isReturPengajuan(r);
       const bdl = toBendelLembar(r.jumlahDiminta);
-      const badgeHtml = isRetur
+      const badgeHtml = isSetoran
+        ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">Ajuan Setoran Karcis</span>'
+        : isRetur
         ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">Ajuan Pengembalian Karcis</span>'
         : '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800 border border-blue-200">Ajuan Karcis Baru</span>';
 
-      const approveBtn = isRetur
+      const approveBtn = isSetoran
+        ? `<button type="button" data-retur-req-approve="${escapeHtml(r.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
+             Setujui Setoran
+           </button>`
+        : isRetur
         ? `<button type="button" data-retur-req-approve="${escapeHtml(r.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
              Setujui Pengembalian
            </button>`
         : `<button type="button" data-req-approve="${escapeHtml(r.id)}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition">
-             Setujui &amp; Seri
+             Setujui
            </button>`;
 
+      const rightSummaryHtml = isSetoran
+        ? `<p class="text-xs font-extrabold text-emerald-700 tabular-nums">
+             Setor: ${formatNumber(r.jumlahDigunakan ?? 0)} Lbr (${formatRupiah(r.nominalSetoran || 0)})
+           </p>
+           <p class="text-[11px] font-semibold ${Number(r.jumlahSisaDikembalikan) > 0 ? 'text-amber-700' : 'text-slate-500'}">
+             Sisa kembali: ${formatNumber(r.jumlahSisaDikembalikan ?? 0)} Lbr
+           </p>`
+        : `<p class="text-xs font-extrabold ${isRetur ? 'text-amber-800' : 'text-blue-700'} tabular-nums">
+             ${isRetur ? 'Dikembalikan' : 'Diminta'}: ${formatNumber(r.jumlahDiminta)} Lbr (${bdl.shortFormatted})
+           </p>`;
+
+      const detailBarHtml = isSetoran
+        ? `<div class="text-xs font-mono-seri bg-emerald-50/80 border border-emerald-200 rounded-lg px-2.5 py-1.5 space-y-0.5 text-slate-800">
+             <p>Terpakai: <strong class="text-emerald-800">${escapeHtml(r.seriDigunakan || '-')}</strong></p>
+             <p>Sisa Dikembalikan: <strong class="text-amber-800">${Number(r.jumlahSisaDikembalikan) > 0 ? escapeHtml(r.seriReturDiajukan || '-') : 'Habis Terpakai (0 Lembar Sisa)'}</strong></p>
+           </div>`
+        : isRetur && r.seriReturDiajukan
+        ? `<p class="text-xs font-mono-seri text-amber-900 bg-amber-100/70 border border-amber-200 rounded-lg px-2.5 py-1">Seri Diretur: <strong>${escapeHtml(r.seriReturDiajukan)}</strong></p>`
+        : '';
+
       return `
-        <div class="rounded-xl border ${isRetur ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'} p-4 space-y-2.5 shadow-2xs">
+        <div class="rounded-xl border ${isSetoran ? 'border-emerald-200 bg-emerald-50/20' : isRetur ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'} p-4 space-y-2.5 shadow-2xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
             ${badgeHtml}
             <span class="text-[11px] font-mono-seri text-slate-500">${formatDateShort(r.tanggalPermintaan)}</span>
@@ -4032,16 +4320,10 @@ function renderAdminRequestsQueue() {
             </div>
             <div class="sm:text-right">
               <p class="text-xs font-bold text-slate-900">${escapeHtml(r.jenisFasilitas)}</p>
-              <p class="text-xs font-extrabold ${isRetur ? 'text-amber-800' : 'text-blue-700'} tabular-nums">
-                ${isRetur ? 'Dikembalikan' : 'Diminta'}: ${formatNumber(r.jumlahDiminta)} Lbr (${bdl.shortFormatted})
-              </p>
+              ${rightSummaryHtml}
             </div>
           </div>
-          ${
-            isRetur && r.seriReturDiajukan
-              ? `<p class="text-xs font-mono-seri text-amber-900 bg-amber-100/70 border border-amber-200 rounded-lg px-2.5 py-1">Seri Diretur: <strong>${escapeHtml(r.seriReturDiajukan)}</strong></p>`
-              : ''
-          }
+          ${detailBarHtml}
           <p class="text-xs text-slate-600">Keterangan: <span class="font-medium text-slate-800">${escapeHtml(r.catatan || '-')}</span></p>
           <div class="pt-2 border-t border-slate-200/70 flex items-center justify-end gap-2">
             ${approveBtn}
@@ -4223,11 +4505,11 @@ async function handleApproveRequestSubmit(e) {
           userUid: reqObj.userUid || '',
           userEmail: reqObj.userEmail || '',
           jumlahKeluar: jml,
-          jumlahTerjual: jml,
+          jumlahTerjual: 0,
           jumlahRetur: 0,
-          totalNominal,
+          totalNominal: 0,
           seriKeluar: seriStr,
-          seriTerjual: seriStr,
+          seriTerjual: '-',
           seriRetur: '-',
           statusSetoran: 'Belum Setor',
           catatan: reqObj.catatan || 'Permintaan Petugas Disetujui Admin',
@@ -4269,11 +4551,11 @@ async function handleApproveRequestSubmit(e) {
         userUid: reqObj.userUid || '',
         userEmail: reqObj.userEmail || '',
         jumlahKeluar: jml,
-        jumlahTerjual: jml,
+        jumlahTerjual: 0,
         jumlahRetur: 0,
-        totalNominal,
+        totalNominal: 0,
         seriKeluar,
-        seriTerjual: seriKeluar,
+        seriTerjual: '-',
         seriRetur: '-',
         statusSetoran: 'Belum Setor',
         catatan: reqObj.catatan || 'Permintaan Petugas Disetujui Admin',
@@ -4306,15 +4588,197 @@ async function handleApproveRequestSubmit(e) {
       `Seri ${seriKeluar} (${formatNumber(jml)} lembar) telah dialokasikan kepada ${reqObj.namaPemohon}.`
     );
   } catch (err) {
-    console.error('Gagal menyetujui permintaan:', err);
-    showToast('error', 'Gagal Menyetujui Permintaan', err.message || 'Terjadi kesalahan saat memproses persetujuan.');
+    safeDebugWarn('handleApproveRequestSubmit', err);
+    showToast('error', 'Gagal Menyetujui Permintaan', getSafeErrorMessage(err, 'Terjadi kesalahan saat memproses persetujuan.'));
   }
 }
 
 async function handleApproveReturRequest(reqId) {
-  if (!requireAdmin('menyetujui pengembalian karcis')) return;
+  if (!requireAdmin('menyetujui setoran & pengembalian karcis')) return;
   const reqObj = state.requests.find((r) => r.id === reqId);
   if (!reqObj || !isReturPengajuan(reqObj)) return;
+
+  const isSetoran = isSetoranPengajuan(reqObj);
+
+  if (isSetoran) {
+    const distObj = state.distributions.find((d) => d.id === reqObj.distribusiId);
+    if (!distObj) {
+      showToast('error', 'Data Tidak Ditemukan', 'Batch distribusi asal untuk setoran ini tidak ditemukan.');
+      return;
+    }
+
+    const usedReq = Math.max(0, Number(reqObj.jumlahDigunakan) || 0);
+    const calcPreview = calculateSetoranBreakdown(distObj, usedReq);
+    const sisaMsg =
+      calcPreview.jumlahSisa > 0
+        ? ` dan mengembalikan sisa ${formatNumber(calcPreview.jumlahSisa)} lembar (${calcPreview.seriSisa}) ke Stok Karcis`
+        : ' (habis terpakai tanpa sisa)';
+
+    const confirmed = await showConfirmModal({
+      title: 'Setujui Setoran Karcis?',
+      message: `Verifikasi setoran ${reqObj.namaPemohon}: ${formatNumber(calcPreview.jumlahTerjual)} lembar terpakai sebesar ${formatRupiah(
+        calcPreview.totalNominal
+      )}${sisaMsg}?`,
+      confirmText: 'Ya, Setujui Setoran',
+      variant: 'primary'
+    });
+    if (!confirmed) return;
+
+    try {
+      let finalCalc = calcPreview;
+      if (state.mode === 'cloud') {
+        await runTransaction(db, async (tx) => {
+          const distRef = doc(db, COL_DISTRIBUSI, distObj.id);
+          const distSnap = await tx.get(distRef);
+          if (!distSnap.exists()) throw new Error('Data distribusi tidak ditemukan.');
+          const curDist = distSnap.data();
+          if (curDist.statusSetoran === 'Lunas Setor') {
+            throw new Error('Batch distribusi ini sudah berstatus Lunas Setor.');
+          }
+
+          finalCalc = calculateSetoranBreakdown({ ...distObj, ...curDist }, usedReq);
+
+          if (finalCalc.jumlahSisa > 0) {
+            const kodeHuruf =
+              finalCalc.kodeHuruf || suggestKodeFromFacilityName(curDist.jenisFasilitas || distObj.jenisFasilitas);
+            const parentRef = curDist.stockId ? doc(db, COL_STOCK, curDist.stockId) : null;
+            const parentSnap = parentRef ? await tx.get(parentRef) : null;
+
+            if (
+              parentSnap &&
+              parentSnap.exists() &&
+              finalCalc.returnEnd !== null &&
+              finalCalc.returnEnd + 1 === Number(parentSnap.data().angkaSisaMulai)
+            ) {
+              const pData = parentSnap.data();
+              tx.update(parentRef, {
+                sisaStok: Number(pData.sisaStok) + finalCalc.jumlahSisa,
+                angkaSisaMulai: finalCalc.returnStart
+              });
+            } else {
+              const newReturStockRef = doc(collection(db, COL_STOCK));
+              const fallbackStart = finalCalc.returnStart || 1;
+              const fallbackEnd = finalCalc.returnEnd || fallbackStart + finalCalc.jumlahSisa - 1;
+              tx.set(newReturStockRef, {
+                tahun: String(state.tahun),
+                facilityId: curDist.facilityId || distObj.facilityId,
+                jenisFasilitas: curDist.jenisFasilitas || distObj.jenisFasilitas,
+                tarifSatuan: Number(curDist.tarifSatuan ?? distObj.tarifSatuan) || 0,
+                kodeHuruf,
+                angkaMulai: fallbackStart,
+                angkaSampai: fallbackEnd,
+                totalAwal: finalCalc.jumlahSisa,
+                sisaStok: finalCalc.jumlahSisa,
+                angkaSisaMulai: fallbackStart,
+                isReturBatch: true,
+                tanggalMasuk: getTodayISO(),
+                createdAt: serverTimestamp()
+              });
+            }
+          }
+
+          tx.update(distRef, {
+            jumlahTerjual: finalCalc.jumlahTerjual,
+            jumlahRetur: finalCalc.newTotalRetur,
+            totalNominal: finalCalc.totalNominal,
+            seriTerjual: finalCalc.seriTerjual,
+            seriRetur: finalCalc.seriTotalRetur,
+            statusSetoran: 'Lunas Setor',
+            catatan: reqObj.catatan || curDist.catatan || ''
+          });
+
+          tx.update(doc(db, COL_REQUESTS, reqObj.id), {
+            statusPermintaan: 'Disetujui',
+            seriDiberikan: finalCalc.jumlahSisa > 0 ? finalCalc.seriSisa : finalCalc.seriTerjual,
+            approvedBy: state.currentUser.email,
+            approvedAt: serverTimestamp()
+          });
+        });
+      } else {
+        if (distObj.statusSetoran === 'Lunas Setor') {
+          throw new Error('Batch distribusi ini sudah berstatus Lunas Setor.');
+        }
+        finalCalc = calculateSetoranBreakdown(distObj, usedReq);
+
+        if (finalCalc.jumlahSisa > 0) {
+          const kodeHuruf = finalCalc.kodeHuruf || suggestKodeFromFacilityName(distObj.jenisFasilitas);
+          const stocks = readLocalArray(LS_STOCK_KEY);
+          const pIdx = stocks.findIndex((s) => s.id === distObj.stockId);
+          if (
+            pIdx !== -1 &&
+            finalCalc.returnEnd !== null &&
+            finalCalc.returnEnd + 1 === Number(stocks[pIdx].angkaSisaMulai)
+          ) {
+            stocks[pIdx].sisaStok = Number(stocks[pIdx].sisaStok) + finalCalc.jumlahSisa;
+            stocks[pIdx].angkaSisaMulai = finalCalc.returnStart;
+          } else {
+            const fallbackStart = finalCalc.returnStart || 1;
+            const fallbackEnd = finalCalc.returnEnd || fallbackStart + finalCalc.jumlahSisa - 1;
+            stocks.unshift({
+              id: generateId('stk_ret'),
+              tahun: String(state.tahun),
+              facilityId: distObj.facilityId,
+              jenisFasilitas: distObj.jenisFasilitas,
+              tarifSatuan: Number(distObj.tarifSatuan) || 0,
+              kodeHuruf,
+              angkaMulai: fallbackStart,
+              angkaSampai: fallbackEnd,
+              totalAwal: finalCalc.jumlahSisa,
+              sisaStok: finalCalc.jumlahSisa,
+              angkaSisaMulai: fallbackStart,
+              isReturBatch: true,
+              tanggalMasuk: getTodayISO(),
+              createdAt: new Date().toISOString()
+            });
+          }
+          writeLocalArray(LS_STOCK_KEY, stocks);
+        }
+
+        const dists = readLocalArray(LS_DISTRIBUSI_KEY);
+        const dIdx = dists.findIndex((d) => d.id === distObj.id);
+        if (dIdx !== -1) {
+          dists[dIdx].jumlahTerjual = finalCalc.jumlahTerjual;
+          dists[dIdx].jumlahRetur = finalCalc.newTotalRetur;
+          dists[dIdx].totalNominal = finalCalc.totalNominal;
+          dists[dIdx].seriTerjual = finalCalc.seriTerjual;
+          dists[dIdx].seriRetur = finalCalc.seriTotalRetur;
+          dists[dIdx].statusSetoran = 'Lunas Setor';
+          dists[dIdx].catatan = reqObj.catatan || dists[dIdx].catatan || '';
+          writeLocalArray(LS_DISTRIBUSI_KEY, dists);
+        }
+
+        const reqs = readLocalArray(LS_REQUESTS_KEY);
+        const rIdx = reqs.findIndex((r) => r.id === reqObj.id);
+        if (rIdx !== -1) {
+          reqs[rIdx].statusPermintaan = 'Disetujui';
+          reqs[rIdx].seriDiberikan = finalCalc.jumlahSisa > 0 ? finalCalc.seriSisa : finalCalc.seriTerjual;
+          reqs[rIdx].approvedBy = state.currentUser.email;
+          reqs[rIdx].approvedAt = new Date().toISOString();
+          writeLocalArray(LS_REQUESTS_KEY, reqs);
+        }
+        refreshLocalState();
+      }
+
+      await logActivity(
+        'SETUJUI_SETORAN_KARCIS',
+        `Admin menyetujui setoran ${reqObj.namaPemohon}: ${formatNumber(finalCalc.jumlahTerjual)} lbr (${formatRupiah(
+          finalCalc.totalNominal
+        )})${finalCalc.jumlahSisa > 0 ? ` dan mengembalikan sisa ${formatNumber(finalCalc.jumlahSisa)} lbr (${finalCalc.seriSisa}) ke stok.` : '.'}`
+      );
+      notifyCrossTabSync('all');
+      showToast(
+        'success',
+        'Setoran Karcis Disetujui',
+        `Setoran ${formatRupiah(finalCalc.totalNominal)} (${formatNumber(finalCalc.jumlahTerjual)} lbr) telah dicatat${
+          finalCalc.jumlahSisa > 0 ? ` & sisa ${formatNumber(finalCalc.jumlahSisa)} lbr kembali ke stok.` : '.'
+        }`
+      );
+    } catch (err) {
+      safeDebugWarn('handleApproveSetoranRequest', err);
+      showToast('error', 'Gagal Menyetujui Setoran', getSafeErrorMessage(err, 'Terjadi kesalahan saat memverifikasi setoran.'));
+    }
+    return;
+  }
 
   const lembar = Number(reqObj.jumlahDiminta) || 0;
   if (lembar <= 0) return;
@@ -4619,8 +5083,8 @@ async function handleApproveReturRequest(reqId) {
       `${formatNumber(lembar)} lembar (${finalSeriRetur}) dari ${reqObj.namaPemohon} telah masuk kembali ke stok gudang.`
     );
   } catch (err) {
-    console.error('Gagal menyetujui pengembalian karcis:', err);
-    showToast('error', 'Gagal Menyetujui Pengembalian', err.message || 'Terjadi kesalahan saat memproses pengembalian.');
+    safeDebugWarn('handleApproveReturRequest', err);
+    showToast('error', 'Gagal Menyetujui Pengembalian', getSafeErrorMessage(err, 'Terjadi kesalahan saat memproses pengembalian.'));
   }
 }
 
@@ -4635,8 +5099,11 @@ function openRejectRequestModal(reqId) {
   const reasonInput = document.getElementById('reject-req-reason');
 
   if (!modal || !idInput || !reasonInput) return;
+  const isSetoran = isSetoranPengajuan(reqObj);
   if (titleEl) {
-    titleEl.textContent = isReturPengajuan(reqObj)
+    titleEl.textContent = isSetoran
+      ? 'Tolak Ajuan Setoran Karcis'
+      : isReturPengajuan(reqObj)
       ? 'Tolak Ajuan Pengembalian Karcis'
       : 'Tolak Ajuan Karcis Baru';
   }
@@ -4650,7 +5117,7 @@ async function handleRejectRequestSubmit(e) {
   if (!requireAdmin('menolak pengajuan karcis')) return;
 
   const reqId = document.getElementById('reject-req-id')?.value || '';
-  const reason = (document.getElementById('reject-req-reason')?.value || '').trim();
+  const reason = sanitizePlainText(document.getElementById('reject-req-reason')?.value || '', { maxLen: 250 });
   const reqObj = state.requests.find((r) => r.id === reqId);
 
   if (!reqObj) return;
@@ -4659,6 +5126,7 @@ async function handleRejectRequestSubmit(e) {
     return;
   }
 
+  const isSetoran = isSetoranPengajuan(reqObj);
   const isRetur = isReturPengajuan(reqObj);
 
   try {
@@ -4684,19 +5152,19 @@ async function handleRejectRequestSubmit(e) {
 
     await logActivity(
       isRetur ? 'TOLAK_RETUR_KARCIS' : 'TOLAK_PERMINTAAN',
-      `Admin menolak ${isRetur ? 'ajuan pengembalian' : 'permintaan'} karcis ${reqObj.namaPemohon} (${reqObj.jenisFasilitas}). Alasan: ${reason}`
+      `Admin menolak ${isSetoran ? 'ajuan setoran' : isRetur ? 'ajuan pengembalian' : 'permintaan'} karcis ${reqObj.namaPemohon} (${reqObj.jenisFasilitas}). Alasan: ${reason}`
     );
     notifyCrossTabSync('requests');
 
     document.getElementById('modal-reject-request')?.classList.add('hidden');
     showToast(
       'warning',
-      isRetur ? 'Pengembalian Ditolak' : 'Permintaan Ditolak',
+      isSetoran ? 'Setoran Ditolak' : isRetur ? 'Pengembalian Ditolak' : 'Permintaan Ditolak',
       `Pengajuan dari ${reqObj.namaPemohon} telah ditolak.`
     );
   } catch (err) {
-    console.error('Gagal menolak pengajuan:', err);
-    showToast('error', 'Gagal Menolak Pengajuan', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleRejectRequestSubmit', err);
+    showToast('error', 'Gagal Menolak Pengajuan', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
   }
 }
 
@@ -4830,13 +5298,14 @@ async function handleDistribusiSubmit(e) {
   e.preventDefault();
   if (!requireAdmin('mengeluarkan distribusi karcis')) return;
 
-  const tanggal = document.getElementById('dist-tanggal')?.value || getTodayISO();
-  const penerima = (document.getElementById('dist-penerima')?.value || '').trim();
+  const tanggal = sanitizePlainText(document.getElementById('dist-tanggal')?.value || getTodayISO(), { maxLen: 20 });
+  const penerima = sanitizePlainText(document.getElementById('dist-penerima')?.value || '', { maxLen: 120 });
   const facilityId = document.getElementById('dist-facility')?.value || '';
   const stockId = document.getElementById('dist-stock')?.value || '';
-  const jumlahKeluar = parseInt(document.getElementById('dist-jumlah')?.value || '0', 10);
-  const statusSetoran = document.getElementById('dist-status')?.value || 'Belum Setor';
-  const catatan = (document.getElementById('dist-catatan')?.value || '').trim();
+  const jumlahKeluar = sanitizePositiveInt(document.getElementById('dist-jumlah')?.value || '0', { min: 1, max: 1000000 });
+  const rawStatus = document.getElementById('dist-status')?.value || 'Belum Setor';
+  const statusSetoran = rawStatus === 'Lunas Setor' ? 'Lunas Setor' : 'Belum Setor';
+  const catatan = sanitizePlainText(document.getElementById('dist-catatan')?.value || '', { maxLen: 250 });
 
   if (!penerima) {
     showToast('warning', 'Nama Petugas Wajib Diisi', 'Masukkan nama petugas penerima karcis.');
@@ -4846,7 +5315,7 @@ async function handleDistribusiSubmit(e) {
     showToast('warning', 'Pilih Fasilitas & Batch Stok', 'Pilih jenis fasilitas dan batch stok gudang.');
     return;
   }
-  if (!Number.isInteger(jumlahKeluar) || jumlahKeluar <= 0) {
+  if (!jumlahKeluar) {
     showToast('warning', 'Jumlah Keluar Tidak Valid', 'Masukkan jumlah lembar karcis minimal 1 lembar.');
     return;
   }
@@ -4901,6 +5370,7 @@ async function handleDistribusiSubmit(e) {
         });
 
         const distRef = doc(collection(db, COL_DISTRIBUSI));
+        const isImmediateLunas = statusSetoran === 'Lunas Setor';
         tx.set(distRef, {
           tahun: String(state.tahun),
           stockId: stock.id,
@@ -4912,11 +5382,11 @@ async function handleDistribusiSubmit(e) {
           userUid: matchedUser ? matchedUser.uid || matchedUser.id : '',
           userEmail: matchedUser ? matchedUser.email : '',
           jumlahKeluar,
-          jumlahTerjual: jumlahKeluar,
+          jumlahTerjual: isImmediateLunas ? jumlahKeluar : 0,
           jumlahRetur: 0,
-          totalNominal,
+          totalNominal: isImmediateLunas ? totalNominal : 0,
           seriKeluar: seriStr,
-          seriTerjual: seriStr,
+          seriTerjual: isImmediateLunas ? seriStr : '-',
           seriRetur: '-',
           statusSetoran,
           catatan,
@@ -4934,6 +5404,7 @@ async function handleDistribusiSubmit(e) {
       writeLocalArray(LS_STOCK_KEY, stocks);
 
       const dists = readLocalArray(LS_DISTRIBUSI_KEY);
+      const isImmediateLunas = statusSetoran === 'Lunas Setor';
       dists.unshift({
         id: generateId('dist'),
         tahun: String(state.tahun),
@@ -4946,11 +5417,11 @@ async function handleDistribusiSubmit(e) {
         userUid: matchedUser ? matchedUser.uid || matchedUser.id : '',
         userEmail: matchedUser ? matchedUser.email : '',
         jumlahKeluar,
-        jumlahTerjual: jumlahKeluar,
+        jumlahTerjual: isImmediateLunas ? jumlahKeluar : 0,
         jumlahRetur: 0,
-        totalNominal,
+        totalNominal: isImmediateLunas ? totalNominal : 0,
         seriKeluar,
-        seriTerjual: seriKeluar,
+        seriTerjual: isImmediateLunas ? seriKeluar : '-',
         seriRetur: '-',
         statusSetoran,
         catatan,
@@ -4977,8 +5448,8 @@ async function handleDistribusiSubmit(e) {
       `Seri ${seriKeluar} (${formatNumber(jumlahKeluar)} lembar) telah diserahkan kepada ${penerima}.`
     );
   } catch (err) {
-    console.error('Gagal menyimpan distribusi:', err);
-    showToast('error', 'Gagal Mengeluarkan Karcis', err.message || 'Terjadi kesalahan saat menyimpan distribusi.');
+    safeDebugWarn('handleDistribusiSubmit', err);
+    showToast('error', 'Gagal Mengeluarkan Karcis', getSafeErrorMessage(err, 'Terjadi kesalahan saat menyimpan distribusi.'));
   }
 }
 
@@ -5091,10 +5562,10 @@ function renderDistribusiTable() {
             <p class="text-[11px] text-slate-500 mt-0.5">${formatNumber(d.jumlahKeluar)} Lbr (${bdlKeluar.shortFormatted})</p>
           </td>
           <td class="py-3 px-3.5">
-            <p class="text-xs font-mono-seri text-emerald-700 font-medium">Pakai: ${escapeHtml(d.seriTerjual)} (${formatNumber(d.jumlahTerjual)})</p>
+            <p class="text-xs font-mono-seri ${isLunas ? 'text-emerald-700' : 'text-slate-400'} font-medium">Pakai: ${escapeHtml(isLunas ? d.seriTerjual || '-' : 'Belum disetorkan')} (${formatNumber(isLunas ? d.jumlahTerjual : 0)})</p>
             <p class="text-[11px] font-mono-seri ${hasRetur ? 'text-amber-700 font-medium' : 'text-slate-400'}">Retur: ${escapeHtml(d.seriRetur || '-')} (${formatNumber(d.jumlahRetur || 0)})</p>
           </td>
-          <td class="py-3 px-3.5 text-right font-bold text-emerald-700 tabular-nums">${formatRupiah(d.totalNominal)}</td>
+          <td class="py-3 px-3.5 text-right font-bold text-emerald-700 tabular-nums">${formatRupiah(isLunas ? d.totalNominal : 0)}</td>
           <td class="py-3 px-3.5 text-center">${statusBadge}</td>
           <td class="py-3 px-3.5 text-right whitespace-nowrap">
             <div class="inline-flex items-center gap-1.5">
@@ -5114,7 +5585,9 @@ function renderDistribusiTable() {
     .join('');
 
   mobileCards.innerHTML = pageItems
-    .map((d) => `
+    .map((d) => {
+      const isLunas = d.statusSetoran === 'Lunas Setor';
+      return `
       <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-white">
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -5122,25 +5595,26 @@ function renderDistribusiTable() {
             <p class="text-xs text-slate-500">${formatDateShort(d.tanggal)} • ${escapeHtml(d.jenisFasilitas)}</p>
           </div>
           <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-            d.statusSetoran === 'Lunas Setor'
+            isLunas
               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
               : 'bg-amber-50 text-amber-800 border border-amber-200'
           }">${escapeHtml(d.statusSetoran)}</span>
         </div>
         <div class="rounded-lg bg-slate-50 p-2.5 text-xs font-mono-seri space-y-1">
           <p>Keluar: <strong class="text-blue-700">${escapeHtml(d.seriKeluar)}</strong> (${formatNumber(d.jumlahKeluar)} Lbr)</p>
-          <p>Terpakai: <strong class="text-emerald-700">${escapeHtml(d.seriTerjual)}</strong> (${formatNumber(d.jumlahTerjual)} Lbr)</p>
+          <p>Terpakai: <strong class="text-emerald-700">${escapeHtml(isLunas ? d.seriTerjual || '-' : 'Belum disetorkan')}</strong> (${formatNumber(isLunas ? d.jumlahTerjual : 0)} Lbr)</p>
           <p>Retur: <strong class="text-amber-700">${escapeHtml(d.seriRetur || '-')}</strong> (${formatNumber(d.jumlahRetur || 0)} Lbr)</p>
         </div>
         <div class="flex items-center justify-between pt-2 border-t border-slate-100">
-          <span class="font-bold text-emerald-700 text-sm">${formatRupiah(d.totalNominal)}</span>
+          <span class="font-bold text-emerald-700 text-sm">${formatRupiah(isLunas ? d.totalNominal : 0)}</span>
           <div class="flex items-center gap-1.5">
             <button type="button" data-open-retur="${escapeHtml(d.id)}" class="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold">Retur / Setor</button>
             <button type="button" data-delete-dist="${escapeHtml(d.id)}" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">Hapus</button>
           </div>
         </div>
       </div>
-    `)
+    `;
+    })
     .join('');
 }
 
@@ -5172,8 +5646,8 @@ async function handleDeleteDistribusi(distId) {
     );
     showToast('info', 'Transaksi Dihapus', `Data distribusi ${distObj.seriKeluar} telah dihapus.`);
   } catch (err) {
-    console.error('Gagal menghapus distribusi:', err);
-    showToast('error', 'Gagal Menghapus', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleDeleteDistribusi', err);
+    showToast('error', 'Gagal Menghapus', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
   }
 }
 
@@ -5186,6 +5660,28 @@ function openReturModal(distId) {
   if (!distObj) return;
 
   const isAdmin = state.currentUser?.role === 'admin';
+  const prevRetur = Number(distObj.jumlahRetur) || 0;
+  const fullyReturned = prevRetur >= (Number(distObj.jumlahKeluar) || 0);
+  const isPendingSetoran = !isAdmin && hasPendingSetoranForDist(distObj.id);
+  const isLockedForPetugas = !isAdmin && (fullyReturned || distObj.statusSetoran === 'Lunas Setor' || isPendingSetoran);
+
+  if (!isAdmin && !isLockedForPetugas) {
+    const batchSelect = document.getElementById('user-retur-batch');
+    const jmlDirect = document.getElementById('user-retur-jumlah-input');
+    const formDirect = document.getElementById('form-user-retur-direct');
+    if (batchSelect) {
+      batchSelect.value = `dist:${distObj.id}`;
+      updateUserDirectReturPreview();
+    }
+    if (formDirect && typeof formDirect.scrollIntoView === 'function') {
+      formDirect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (jmlDirect) {
+      setTimeout(() => jmlDirect.focus(), 200);
+    }
+    return;
+  }
+
   const modal = document.getElementById('modal-retur');
   const titleEl = document.getElementById('modal-retur-title');
   const idInput = document.getElementById('retur-dist-id');
@@ -5348,11 +5844,19 @@ function updateReturModalPreview() {
 
 async function handleReturSubmit(e) {
   e.preventDefault();
+  if (!state.currentUser) return;
   const distId = document.getElementById('retur-dist-id')?.value || '';
   const distObj = state.distributions.find((d) => d.id === distId);
   if (!distObj) return;
 
   const isAdmin = state.currentUser?.role === 'admin';
+  if (!isAdmin) {
+    const myDists = getMyDistributions();
+    if (!myDists.some((d) => d.id === distId)) {
+      showToast('error', 'Akses Ditolak', 'Anda hanya dapat mengembalikan karcis dari distribusi milik Anda sendiri.');
+      return;
+    }
+  }
   const prevRetur = Number(distObj.jumlahRetur) || 0;
   const rawRetur = parseInt(document.getElementById('retur-jumlah')?.value || '0', 10);
 
@@ -5367,7 +5871,7 @@ async function handleReturSubmit(e) {
 
   const effectiveRetur = rawRetur;
   const deltaRetur = Math.max(0, effectiveRetur - prevRetur);
-  const newCatatan = (document.getElementById('retur-catatan')?.value || '').trim();
+  const newCatatan = sanitizePlainText(document.getElementById('retur-catatan')?.value || '', { maxLen: 250 });
 
   // Jika dikirim oleh Petugas (bukan Admin), kirim sebagai Ajuan Pengembalian ke notifikasi Admin
   if (!isAdmin) {
@@ -5390,8 +5894,8 @@ async function handleReturSubmit(e) {
         document.getElementById('modal-retur')?.classList.add('hidden');
       }
     } catch (err) {
-      console.error('Gagal mengirim ajuan pengembalian dari modal:', err);
-      showToast('error', 'Gagal Mengirim Ajuan', err.message || 'Terjadi kesalahan.');
+      safeDebugWarn('handleReturSubmit:user', err);
+      showToast('error', 'Gagal Mengirim Ajuan', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
     }
     return;
   }
@@ -5517,8 +6021,8 @@ async function handleReturSubmit(e) {
         : `Data penggunaan nomor seri (${calc.seriTerjual}) berhasil diperbarui.`
     );
   } catch (err) {
-    console.error('Gagal menyimpan retur:', err);
-    showToast('error', 'Gagal Menyimpan Retur', err.message || 'Terjadi kesalahan saat memproses retur.');
+    safeDebugWarn('handleReturSubmit:admin', err);
+    showToast('error', 'Gagal Menyimpan Retur', getSafeErrorMessage(err, 'Terjadi kesalahan saat memproses retur.'));
   }
 }
 
@@ -5854,7 +6358,7 @@ function renderStokSummaryAndPreview() {
     }
     if (overlapEl) {
       overlapEl.className = 'rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700';
-      overlapEl.innerHTML = `<strong>Nomor seri bentrok:</strong> Sudah ada di batch <strong>${formatSeriRange(overlapBatch.kodeHuruf, overlapBatch.angkaMulai, overlapBatch.angkaSampai)}</strong>.`;
+      overlapEl.innerHTML = `<strong>Nomor seri bentrok:</strong> Sudah ada di batch <strong>${escapeHtml(formatSeriRange(overlapBatch.kodeHuruf, overlapBatch.angkaMulai, overlapBatch.angkaSampai))}</strong>.`;
       overlapEl.classList.remove('hidden');
     }
     if (submitBtn) submitBtn.disabled = true;
@@ -5965,9 +6469,9 @@ async function handleStokSubmit(e) {
 
   const facId = document.getElementById('stok-facility')?.value || '';
   const selectedFac = state.facilities.find((f) => f.id === facId) || null;
-  const kodeHuruf = normalizeKodeSeri(document.getElementById('stok-kode')?.value || '');
-  const angkaMulai = parseInt(document.getElementById('stok-mulai')?.value || '0', 10);
-  const angkaSampai = parseInt(document.getElementById('stok-sampai')?.value || '0', 10);
+  const kodeHuruf = sanitizeKodeSeriInput(document.getElementById('stok-kode')?.value || '');
+  const angkaMulai = sanitizePositiveInt(document.getElementById('stok-mulai')?.value || '0', { min: 1, max: 9999999 });
+  const angkaSampai = sanitizePositiveInt(document.getElementById('stok-sampai')?.value || '0', { min: 1, max: 9999999 });
 
   if (!selectedFac) {
     showToast(
@@ -5979,7 +6483,7 @@ async function handleStokSubmit(e) {
   }
 
   if (!kodeHuruf) {
-    showToast('warning', 'Kode Seri Belum Diisi', 'Masukkan kode seri karcis (huruf A-Z).');
+    showToast('warning', 'Kode Seri Belum Valid', 'Masukkan kode seri karcis berupa huruf/angka (maksimal 12 karakter).');
     return;
   }
 
@@ -5989,8 +6493,8 @@ async function handleStokSubmit(e) {
     return;
   }
 
-  if (!Number.isInteger(angkaMulai) || !Number.isInteger(angkaSampai) || angkaMulai < 1 || angkaSampai < angkaMulai) {
-    showToast('warning', 'Rentang Nomor Seri Tidak Valid', 'Pastikan nomor seri mulai >= 1 dan nomor sampai >= nomor mulai.');
+  if (!angkaMulai || !angkaSampai || angkaSampai < angkaMulai || angkaSampai - angkaMulai + 1 > 1000000) {
+    showToast('warning', 'Rentang Nomor Seri Tidak Valid', 'Pastikan nomor seri mulai >= 1, nomor sampai >= nomor mulai, dan maksimal 1.000.000 lembar per batch.');
     return;
   }
 
@@ -6064,8 +6568,8 @@ async function handleStokSubmit(e) {
       `${selectedFac.namaFasilitas}: batch ${seriRange} (${toBendelLembar(totalAwal).shortFormatted}) telah ditambahkan.`
     );
   } catch (err) {
-    console.error('Gagal menyimpan batch stok:', err);
-    showToast('error', 'Gagal Menyimpan Stok', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleStokSubmit', err);
+    showToast('error', 'Gagal Menyimpan Stok', getSafeErrorMessage(err, 'Terjadi kesalahan saat menyimpan batch stok.'));
   }
 }
 
@@ -6255,8 +6759,8 @@ async function handleDeleteStockBatch(stockId) {
     await logActivity('HAPUS_STOK', `Admin menghapus batch stok ${stk.jenisFasilitas} (${rangeStr}).`);
     showToast('info', 'Batch Stok Dihapus', `Batch ${rangeStr} telah dihapus.`);
   } catch (err) {
-    console.error('Gagal menghapus batch stok:', err);
-    showToast('error', 'Gagal Menghapus Stok', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleDeleteStockBatch', err);
+    showToast('error', 'Gagal Menghapus Stok', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
   }
 }
 
@@ -6364,19 +6868,19 @@ async function handleFacilitySubmit(e) {
   if (!requireAdmin('menyimpan master fasilitas')) return;
 
   const id = (document.getElementById('fac-id')?.value || '').trim();
-  const namaFasilitas = (document.getElementById('fac-nama')?.value || '').trim().replace(/\s+/g, ' ');
+  const namaFasilitas = sanitizePlainText(document.getElementById('fac-nama')?.value || '', { maxLen: 120 });
   const rawTarif = document.getElementById('fac-tarif')?.value ?? '';
-  const tarifSatuan = Number(rawTarif);
+  const tarifSatuan = sanitizeNonNegativeNumber(rawTarif, { min: 0, max: 10000000 });
   const existing = id ? state.facilities.find((f) => f.id === id) : null;
   const batasMinimum = Number(existing?.batasMinimum ?? STOCK_LOW_THRESHOLD_LEMBAR);
 
-  if (!namaFasilitas) {
-    showToast('warning', 'Data Belum Lengkap', 'Nama fasilitas wajib diisi.');
+  if (!namaFasilitas || namaFasilitas.length < 2) {
+    showToast('warning', 'Data Belum Lengkap', 'Nama fasilitas minimal 2 karakter yang valid.');
     return;
   }
 
-  if (rawTarif === '' || !Number.isFinite(tarifSatuan) || tarifSatuan < 0) {
-    showToast('warning', 'Tarif Belum Valid', 'Masukkan tarif satuan dalam Rupiah yang valid.');
+  if (rawTarif === '' || tarifSatuan === null) {
+    showToast('warning', 'Tarif Belum Valid', 'Masukkan tarif satuan dalam Rupiah yang valid (0 - Rp 10.000.000).');
     return;
   }
 
@@ -6448,8 +6952,8 @@ async function handleFacilitySubmit(e) {
     document.getElementById('modal-facility')?.classList.add('hidden');
     showToast('success', 'Fasilitas & Tarif Tersimpan', `Data fasilitas "${namaFasilitas}" telah disimpan.`);
   } catch (err) {
-    console.error('Gagal menyimpan fasilitas:', err);
-    showToast('error', 'Gagal Menyimpan Fasilitas', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleFacilitySubmit', err);
+    showToast('error', 'Gagal Menyimpan Fasilitas', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
   }
 }
 
@@ -6493,8 +6997,8 @@ async function handleDeleteFacility(facId) {
     );
     showToast('info', 'Fasilitas Dihapus', `Data "${fac.namaFasilitas}" telah dihapus.`);
   } catch (err) {
-    console.error('Gagal menghapus fasilitas:', err);
-    showToast('error', 'Gagal Menghapus Fasilitas', err.message || 'Terjadi kesalahan.');
+    safeDebugWarn('handleDeleteFacility', err);
+    showToast('error', 'Gagal Menghapus Fasilitas', getSafeErrorMessage(err, 'Terjadi kesalahan.'));
   }
 }
 
@@ -6589,33 +7093,38 @@ function applySignatoriesToPrintDOM(cfg) {
 }
 
 function saveSignatories(silent = false) {
+  if (!silent && !requireAdmin('menyimpan pengaturan kop & penanda tangan')) return DEFAULT_SIGNATORIES;
   const cfg = {
-    instansi: (document.getElementById('sig-instansi')?.value || '').trim() || DEFAULT_SIGNATORIES.instansi,
-    kota: (document.getElementById('sig-kota')?.value || '').trim() || DEFAULT_SIGNATORIES.kota,
+    instansi:
+      sanitizePlainText(document.getElementById('sig-instansi')?.value || '', { maxLen: 160 }) ||
+      DEFAULT_SIGNATORIES.instansi,
+    kota:
+      sanitizePlainText(document.getElementById('sig-kota')?.value || '', { maxLen: 60 }) ||
+      DEFAULT_SIGNATORIES.kota,
     mengetahuiJabatan:
-      (document.getElementById('sig-mengetahui-jabatan')?.value || '').trim() ||
+      sanitizePlainText(document.getElementById('sig-mengetahui-jabatan')?.value || '', { maxLen: 120 }) ||
       DEFAULT_SIGNATORIES.mengetahuiJabatan,
-    mengetahuiNama: (document.getElementById('sig-mengetahui-nama')?.value || '').trim(),
-    mengetahuiNip: (document.getElementById('sig-mengetahui-nip')?.value || '').trim(),
+    mengetahuiNama: sanitizePlainText(document.getElementById('sig-mengetahui-nama')?.value || '', { maxLen: 120 }),
+    mengetahuiNip: sanitizePlainText(document.getElementById('sig-mengetahui-nip')?.value || '', { maxLen: 80 }),
     pengelolaJabatan:
-      (document.getElementById('sig-pengelola-jabatan')?.value || '').trim() ||
+      sanitizePlainText(document.getElementById('sig-pengelola-jabatan')?.value || '', { maxLen: 120 }) ||
       DEFAULT_SIGNATORIES.pengelolaJabatan,
-    pengelolaNama: (document.getElementById('sig-pengelola-nama')?.value || '').trim(),
-    pengelolaNip: (document.getElementById('sig-pengelola-nip')?.value || '').trim()
+    pengelolaNama: sanitizePlainText(document.getElementById('sig-pengelola-nama')?.value || '', { maxLen: 120 }),
+    pengelolaNip: sanitizePlainText(document.getElementById('sig-pengelola-nip')?.value || '', { maxLen: 80 })
   };
 
   try {
     localStorage.setItem(LS_SIGNATORIES_KEY, JSON.stringify(cfg));
   } catch (err) {
-    console.warn('Gagal menyimpan pengaturan penanda tangan:', err);
+    safeDebugWarn('saveSignatories:local', err);
   }
-  if (state.mode === 'cloud' && isFirebaseConfigured()) {
+  if (state.mode === 'cloud' && isFirebaseConfigured() && state.currentUser?.role === 'admin') {
     setDoc(
       doc(db, COL_SETTINGS, 'signatories'),
       { ...cfg, updatedAt: new Date().toISOString() },
       { merge: true }
     ).catch((err) => {
-      console.warn('Gagal menyinkronkan pejabat penanda tangan ke Cloud:', err);
+      safeDebugWarn('saveSignatories:cloud', err);
     });
   }
   applySignatoriesToPrintDOM(cfg);
@@ -6715,16 +7224,25 @@ function renderReportView() {
   );
 
   const totalKeluar = pengeluaranList.reduce((s, d) => s + (Number(d.jumlahKeluar) || 0), 0);
-  const totalTerjual = pengeluaranList.reduce((s, d) => s + (Number(d.jumlahTerjual) || 0), 0);
-  const totalRetur = pengeluaranList.reduce((s, d) => s + (Number(d.jumlahRetur) || 0), 0);
+  const totalTerjual = pengeluaranList.reduce(
+    (s, d) => s + (d.statusSetoran === 'Lunas Setor' ? Number(d.jumlahTerjual) || 0 : 0),
+    0
+  );
+  const totalRetur = pengeluaranList.reduce(
+    (s, d) => s + (d.statusSetoran === 'Lunas Setor' ? Number(d.jumlahRetur) || 0 : 0),
+    0
+  );
   let totalLunas = 0;
   let totalBelum = 0;
   pengeluaranList.forEach((d) => {
-    const nom = Number(d.totalNominal) || 0;
-    if (d.statusSetoran === 'Lunas Setor') totalLunas += nom;
-    else totalBelum += nom;
+    if (d.statusSetoran === 'Lunas Setor') {
+      totalLunas += Number(d.totalNominal) || 0;
+    } else {
+      const heldQty = Math.max(0, (Number(d.jumlahKeluar) || 0) - (Number(d.jumlahRetur) || 0));
+      totalBelum += heldQty * (Number(d.tarifSatuan) || 0);
+    }
   });
-  const totalNominal = totalLunas + totalBelum;
+  const totalNominal = totalLunas;
 
   const dinasMasukStr = formatBendelLembarDinas(totalStokMasuk);
   const dinasKeluarStr = formatBendelLembarDinas(totalKeluar);
@@ -6808,8 +7326,12 @@ function renderReportView() {
       outMobile.innerHTML = `<div class="py-6 text-center text-black text-xs">Tidak ada data pengeluaran karcis.</div>`;
     } else {
       outBody.innerHTML = pengeluaranList
-        .map(
-          (d, idx) => `
+        .map((d, idx) => {
+          const isLunas = d.statusSetoran === 'Lunas Setor';
+          const dispSeriTerjual = isLunas ? d.seriTerjual || '-' : '-';
+          const dispJmlTerjual = isLunas ? Number(d.jumlahTerjual) || 0 : 0;
+          const dispNominal = isLunas ? Number(d.totalNominal) || 0 : 0;
+          return `
           <tr class="text-black">
             <td class="py-2 px-2 text-center">${idx + 1}</td>
             <td class="py-2 px-2 whitespace-nowrap">${formatDateIndo(d.tanggal)}</td>
@@ -6818,15 +7340,15 @@ function renderReportView() {
             <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${formatRupiah(d.tarifSatuan)}</td>
             <td class="py-2 px-2 font-mono-seri font-bold">${escapeHtml(d.seriKeluar)}</td>
             <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${formatNumber(d.jumlahKeluar)} Lembar</td>
-            <td class="py-2 px-2 font-mono-seri">${escapeHtml(d.seriTerjual)}</td>
-            <td class="py-2 px-2 text-right tabular-nums font-bold whitespace-nowrap">${formatNumber(d.jumlahTerjual)} Lembar</td>
+            <td class="py-2 px-2 font-mono-seri">${escapeHtml(dispSeriTerjual)}</td>
+            <td class="py-2 px-2 text-right tabular-nums font-bold whitespace-nowrap">${formatNumber(dispJmlTerjual)} Lembar</td>
             <td class="py-2 px-2 font-mono-seri">${escapeHtml(d.seriRetur || '-')}</td>
             <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${formatNumber(d.jumlahRetur || 0)} Lembar</td>
-            <td class="py-2 px-2 text-right tabular-nums font-bold whitespace-nowrap">${formatRupiah(d.totalNominal)}</td>
+            <td class="py-2 px-2 text-right tabular-nums font-bold whitespace-nowrap">${formatRupiah(dispNominal)}</td>
             <td class="py-2 px-2 text-center font-semibold whitespace-nowrap">${escapeHtml(d.statusSetoran)}</td>
           </tr>
-        `
-        )
+        `;
+        })
         .join('');
 
       outFoot.innerHTML = `
@@ -6843,18 +7365,21 @@ function renderReportView() {
       `;
 
       outMobile.innerHTML = pengeluaranList
-        .map(
-          (d, idx) => `
+        .map((d, idx) => {
+          const isLunas = d.statusSetoran === 'Lunas Setor';
+          const dispJmlTerjual = isLunas ? Number(d.jumlahTerjual) || 0 : 0;
+          const dispNominal = isLunas ? Number(d.totalNominal) || 0 : 0;
+          return `
           <div class="rounded-xl border border-black p-3.5 space-y-1.5 bg-white text-black">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-bold text-black text-xs">Nomor ${idx + 1} — ${escapeHtml(d.penerima)}</span>
-              <span class="text-[11px] font-bold text-black">${formatRupiah(d.totalNominal)}</span>
+              <span class="text-[11px] font-bold text-black">${formatRupiah(dispNominal)}</span>
             </div>
             <p class="text-xs text-black">${formatDateIndo(d.tanggal)} — ${escapeHtml(d.jenisFasilitas)}</p>
-            <p class="text-[11px] font-mono-seri text-black break-words">Keluar: ${escapeHtml(d.seriKeluar)} (${formatNumber(d.jumlahKeluar)} Lembar) | Terpakai: ${formatNumber(d.jumlahTerjual)} Lembar | Dikembalikan: ${formatNumber(d.jumlahRetur || 0)} Lembar | Status: ${escapeHtml(d.statusSetoran)}</p>
+            <p class="text-[11px] font-mono-seri text-black break-words">Keluar: ${escapeHtml(d.seriKeluar)} (${formatNumber(d.jumlahKeluar)} Lembar) | Terpakai: ${formatNumber(dispJmlTerjual)} Lembar | Dikembalikan: ${formatNumber(d.jumlahRetur || 0)} Lembar | Status: ${escapeHtml(d.statusSetoran)}</p>
           </div>
-        `
-        )
+        `;
+        })
         .join('');
     }
   }
@@ -7140,11 +7665,25 @@ function bindEvents() {
       try {
         await signOut(auth);
       } catch (err) {
-        console.warn('Error signOut:', err);
+        safeDebugWarn('logout:signOut', err);
       }
     }
     localStorage.removeItem(LS_SESSION_KEY);
     window.location.replace('./index.html');
+  });
+
+  // Proteksi rute jika user mengubah hash URL secara manual
+  window.addEventListener('hashchange', () => {
+    const reqView = getRequestedRouteView();
+    if (!reqView) return;
+    if (state.currentUser?.role !== 'admin' && reqView !== 'portal-user') {
+      switchView('portal-user');
+      try {
+        history.replaceState(null, '', location.pathname + location.search);
+      } catch {}
+    } else if (state.currentUser?.role === 'admin' && VIEW_METADATA[reqView]) {
+      switchView(reqView);
+    }
   });
 
   // Toggle Mode Grafik Komposisi
@@ -7569,9 +8108,9 @@ function setupAndroidNativeAndPwaDashboard() {
   ) {
     let swRefreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!swRefreshing && !location.search.includes('v=1.2.7')) {
+      if (!swRefreshing && !location.search.includes('v=1.2.8')) {
         swRefreshing = true;
-        window.location.replace('./dashboard.html?v=1.2.7');
+        window.location.replace('./dashboard.html?v=1.2.8');
       }
     });
     navigator.serviceWorker
@@ -7579,6 +8118,16 @@ function setupAndroidNativeAndPwaDashboard() {
       .then((reg) => reg.update().catch(() => {}))
       .catch(() => {});
   }
+}
+
+function waitForFirebaseAuthUser() {
+  if (!auth) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      unsub();
+      resolve(fbUser || null);
+    });
+  });
 }
 
 async function initAuthAndBoot() {
@@ -7589,59 +8138,41 @@ async function initAuthAndBoot() {
   bindEvents();
 
   async function bootWithSession() {
-    let session = null;
-    try {
-      session = JSON.parse(localStorage.getItem(LS_SESSION_KEY) || 'null');
-    } catch {
-      session = null;
-    }
-
-    if (!session || !session.email) {
-      window.location.replace('./index.html');
-      return false;
-    }
-
-    // Jika Firebase Cloud aktif, verifikasi sesi langsung ke Cloud Firestore & aktifkan sinkronisasi otomatis
-    if (isFirebaseConfigured()) {
+    // Jika Firebase Cloud aktif, WAJIB verifikasi token autentikasi Firebase & dokumen profil user
+    if (isFirebaseConfigured() && auth && db) {
       try {
-        await migrateLocalDataToCloudOnce();
-        const usersSnap = await getDocs(collection(db, COL_USERS));
-        const cloudUsers = [];
-        usersSnap.forEach((docSnap) => {
-          const d = docSnap.data() || {};
-          cloudUsers.push({ ...d, uid: d.uid || docSnap.id, id: docSnap.id });
-        });
-
-        let freshUser =
-          cloudUsers.find(
-            (u) =>
-              (u.uid && session.uid && u.uid === session.uid) ||
-              String(u.email || '').toLowerCase() === String(session.email).toLowerCase()
-          ) || null;
-
-        if (!freshUser && isAdminEmail(session.email)) {
-          freshUser = {
-            uid: session.uid || 'admin_default_uid',
-            nama: DEFAULT_ADMIN_ACCOUNT.nama,
-            nip: DEFAULT_ADMIN_ACCOUNT.nip,
-            unitTugas: DEFAULT_ADMIN_ACCOUNT.unitTugas,
-            noHp: DEFAULT_ADMIN_ACCOUNT.noHp,
-            email: DEFAULT_ADMIN_ACCOUNT.email.toLowerCase(),
-            password: DEFAULT_ADMIN_ACCOUNT.password,
-            role: 'admin',
-            status: 'approved'
-          };
-          await setDoc(
-            doc(db, COL_USERS, freshUser.uid),
-            {
-              ...freshUser,
-              createdAt: new Date().toISOString()
-            },
-            { merge: true }
-          );
+        const fbUser = await waitForFirebaseAuthUser();
+        if (!fbUser) {
+          localStorage.removeItem(LS_SESSION_KEY);
+          window.location.replace('./index.html');
+          return false;
         }
 
-        if (!freshUser || (freshUser.role !== 'admin' && freshUser.status !== 'approved')) {
+        const profileSnap = await getDoc(doc(db, COL_USERS, fbUser.uid));
+        let freshUser = null;
+        if (profileSnap.exists()) {
+          freshUser = sanitizeUserRecord({
+            ...profileSnap.data(),
+            uid: fbUser.uid,
+            id: fbUser.uid
+          });
+        } else {
+          const tokenResult = await fbUser.getIdTokenResult();
+          if (tokenResult?.claims?.admin === true) {
+            freshUser = {
+              uid: fbUser.uid,
+              id: fbUser.uid,
+              nama: sanitizePlainText(fbUser.displayName || 'Administrator SI-KARCIS', { maxLen: 100 }),
+              unitTugas: 'Pengelola Sistem',
+              email: sanitizeEmailInput(fbUser.email || ''),
+              role: 'admin',
+              status: 'approved'
+            };
+          }
+        }
+
+        if (!freshUser || freshUser.status !== 'approved' || (freshUser.role !== 'admin' && freshUser.role !== 'user')) {
+          await signOut(auth).catch(() => {});
           localStorage.removeItem(LS_SESSION_KEY);
           window.location.replace('./index.html');
           return false;
@@ -7649,38 +8180,52 @@ async function initAuthAndBoot() {
 
         state.mode = 'cloud';
         state.currentUser = freshUser;
-        localStorage.setItem(LS_SESSION_KEY, JSON.stringify(freshUser));
+        localStorage.setItem(LS_SESSION_KEY, JSON.stringify(toSessionSummary(freshUser)));
+
+        if (freshUser.role === 'admin') {
+          await migrateLocalDataToCloudOnce();
+        }
+
+        onAuthStateChanged(auth, (activeUser) => {
+          if (!activeUser) {
+            detachAllListeners();
+            localStorage.removeItem(LS_SESSION_KEY);
+            window.location.replace('./index.html');
+          }
+        });
+
         hideAuthGuardScreen();
         applyRoleAccessUI();
         attachRealtimeListeners();
         return true;
       } catch (cloudErr) {
-        console.warn('Cloud Firestore sedang offline, beralih ke cache lokal:', cloudErr);
+        safeDebugWarn('initAuthAndBoot:cloud', cloudErr);
+        localStorage.removeItem(LS_SESSION_KEY);
+        window.location.replace('./index.html');
+        return false;
       }
+    }
+
+    // Mode Fallback Lokal (hanya bila Firebase tidak dikonfigurasi pada .env)
+    let session = null;
+    try {
+      session = JSON.parse(localStorage.getItem(LS_SESSION_KEY) || 'null');
+    } catch {
+      session = null;
+    }
+
+    if (!session || !session.uid) {
+      localStorage.removeItem(LS_SESSION_KEY);
+      window.location.replace('./index.html');
+      return false;
     }
 
     ensureLocalDataSeeded();
     const users = readLocalArray(LS_USERS_KEY);
-    const freshUser =
-      users.find(
-        (u) =>
-          (u.uid && session.uid && u.uid === session.uid) ||
-          String(u.email || '').toLowerCase() === String(session.email).toLowerCase()
-      ) ||
-      (isAdminEmail(session.email)
-        ? {
-            uid: session.uid || 'local-admin-001',
-            nama: DEFAULT_ADMIN_ACCOUNT.nama,
-            nip: DEFAULT_ADMIN_ACCOUNT.nip,
-            unitTugas: DEFAULT_ADMIN_ACCOUNT.unitTugas,
-            noHp: DEFAULT_ADMIN_ACCOUNT.noHp,
-            email: DEFAULT_ADMIN_ACCOUNT.email.toLowerCase(),
-            role: 'admin',
-            status: 'approved'
-          }
-        : null);
+    const matched = users.find((u) => u.uid === session.uid || (u.id && u.id === session.uid)) || null;
+    const freshUser = matched ? sanitizeUserRecord({ ...matched, uid: matched.uid || matched.id }) : null;
 
-    if (!freshUser || (freshUser.role !== 'admin' && freshUser.status !== 'approved')) {
+    if (!freshUser || freshUser.status !== 'approved' || (freshUser.role !== 'admin' && freshUser.role !== 'user')) {
       localStorage.removeItem(LS_SESSION_KEY);
       window.location.replace('./index.html');
       return false;

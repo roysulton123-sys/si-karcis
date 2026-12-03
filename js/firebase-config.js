@@ -1,87 +1,92 @@
 /**
  * SI-KARCIS — Konfigurasi Firebase v10 (Authentication & Cloud Firestore)
- * Dilengkapi Akun Admin Default & Mode Fallback Penyimpanan Lokal Otomatis
+ * Seluruh kunci konfigurasi dimuat secara dinamis dari js/env.generated.js
+ * (dibuat saat build dari .env lokal atau Netlify Environment Variables).
+ * Tidak ada kunci API, token, atau kata sandi admin yang ditulis langsung di kode sumber.
  */
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getFirestore, initializeFirestore } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
+try {
+  await import("./env.generated.js");
+} catch {
+  // Jika env.generated.js belum dibuat (belum menjalankan build/env generator), gunakan fallback lokal aman.
+}
+
+const runtimeEnv = (typeof globalThis !== "undefined" && globalThis.__SIKARCIS_ENV__) || {};
+const envFirebase = runtimeEnv.firebase || {};
+
 const firebaseConfig = {
-  apiKey: "AIzaSyDUyhlJSht__37O9zYQJHCHTpUMRhygwok",
-  authDomain: "karcis-11113.firebaseapp.com",
-  projectId: "karcis-11113",
-  storageBucket: "karcis-11113.firebasestorage.app",
-  messagingSenderId: "827178485909",
-  appId: "1:827178485909:web:c58811ed96384cbba3739c"
+  apiKey: String(envFirebase.apiKey || "").trim(),
+  authDomain: String(envFirebase.authDomain || "").trim(),
+  projectId: String(envFirebase.projectId || "").trim(),
+  storageBucket: String(envFirebase.storageBucket || "").trim(),
+  messagingSenderId: String(envFirebase.messagingSenderId || "").trim(),
+  appId: String(envFirebase.appId || "").trim()
 };
 
-// Active Cloud Firestore Cluster (Dispora Realtime Sync) agar sinkronisasi Desktop & Ponsel langsung berjalan real-time
-const cloudSyncFirebaseConfig = {
-  apiKey: "AIzaSyCTTHDxR3oM3o1R6QoPQleiRcyS6sL_jls",
-  authDomain: "yuhaba-ac5c4.firebaseapp.com",
-  projectId: "yuhaba-ac5c4",
-  storageBucket: "yuhaba-ac5c4.firebasestorage.app",
-  messagingSenderId: "860407453726",
-  appId: "1:860407453726:web:6548b2406724e8a9fab60f"
-};
+export const IS_PRODUCTION =
+  String(runtimeEnv.appEnv || "").toLowerCase() === "production" ||
+  (typeof location !== "undefined" &&
+    location.hostname !== "localhost" &&
+    location.hostname !== "127.0.0.1" &&
+    location.hostname !== "[::1]" &&
+    location.protocol !== "file:");
 
-/**
- * Konfigurasi Akun Administrator Utama (Default).
- * Email yang terdaftar pada ADMIN_EMAIL_WHITELIST otomatis mendapatkan
- * role: "admin" dan status: "approved".
- */
-export const DEFAULT_ADMIN_ACCOUNT = {
-  email: "admin@sikarcis.go.id",
-  password: "AdminSiKarcis2026!",
-  nama: "Administrator Utama SI-KARCIS",
-  nip: "19850101 201001 1 001",
-  unitTugas: "UPT Pengelola Retribusi Daerah",
-  noHp: "081234567890",
-  role: "admin",
-  status: "approved"
-};
+export const ADMIN_EMAIL_WHITELIST = Array.isArray(runtimeEnv.adminEmails)
+  ? runtimeEnv.adminEmails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+  : [];
 
-export const ADMIN_EMAIL_WHITELIST = [
-  "admin@sikarcis.go.id",
-  "admin@instansi.go.id"
-];
-
-/**
- * Mengecek apakah konfigurasi Firebase sudah diisi oleh pengguna.
- * Jika belum diisi (masih bernilai YOUR_...), aplikasi otomatis menyediakan
- * penyimpanan lokal (Local Fallback Mode) agar seluruh fitur Login, Pendaftaran,
- * Persetujuan Admin, Permintaan Karcis, Retur Seri & Cetak tetap dapat langsung diuji.
- * @returns {boolean}
- */
 export function isFirebaseConfigured() {
   return Boolean(
     firebaseConfig.apiKey &&
-    !firebaseConfig.apiKey.startsWith("YOUR_") &&
-    firebaseConfig.projectId &&
-    !firebaseConfig.projectId.startsWith("YOUR_") &&
-    firebaseConfig.appId &&
-    !firebaseConfig.appId.startsWith("YOUR_")
+      !firebaseConfig.apiKey.startsWith("YOUR_") &&
+      !firebaseConfig.apiKey.startsWith("your_") &&
+      firebaseConfig.projectId &&
+      !firebaseConfig.projectId.startsWith("YOUR_") &&
+      !firebaseConfig.projectId.startsWith("your_") &&
+      firebaseConfig.appId &&
+      !firebaseConfig.appId.startsWith("YOUR_") &&
+      !firebaseConfig.appId.startsWith("your_")
   );
 }
 
 export function isAdminEmail(email) {
   const clean = String(email || "").trim().toLowerCase();
+  if (!clean) return false;
   return ADMIN_EMAIL_WHITELIST.includes(clean);
 }
 
-const app = initializeApp(firebaseConfig);
-const syncApp = initializeApp(cloudSyncFirebaseConfig, "sikarcis-cloud-sync");
-const auth = getAuth(app);
+let app = null;
+let auth = null;
+let db = null;
 
-let db;
-try {
-  db = initializeFirestore(syncApp, {
-    experimentalAutoDetectLongPolling: true,
-    useFetchStreams: false
-  });
-} catch {
-  db = getFirestore(syncApp);
+if (isFirebaseConfigured()) {
+  const existingPrimary = getApps().find((a) => a.name === "[DEFAULT]");
+  app = existingPrimary || initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  try {
+    db = initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+      useFetchStreams: false
+    });
+  } catch {
+    db = getFirestore(app);
+  }
 }
 
-export { app, syncApp, auth, db, firebaseConfig, cloudSyncFirebaseConfig };
+/**
+ * Mengembalikan instance Auth sekunder terisolasi agar Admin dapat mendaftarkan akun Petugas
+ * di Firebase Authentication tanpa mengganti sesi login Admin yang sedang aktif.
+ */
+export function getSecondaryAuth() {
+  if (!isFirebaseConfigured()) return null;
+  const helperName = "sikarcis-admin-provisioner";
+  const existing = getApps().find((a) => a.name === helperName);
+  const secondaryApp = existing || initializeApp(firebaseConfig, helperName);
+  return getAuth(secondaryApp);
+}
+
+export { app, auth, db, firebaseConfig };

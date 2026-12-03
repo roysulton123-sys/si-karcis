@@ -10,18 +10,21 @@ android {
         applicationId "id.go.malangkab.dispora.sikarcis"
         minSdk 24
         targetSdk 34
-        versionCode 10
-        versionName "1.2.7"
+        versionCode 11
+        versionName "1.2.8"
     }
 
     signingConfigs {
         release {
             def ksFile = file("release-key.jks")
-            if (ksFile.exists()) {
+            def ksPass = System.getenv("KEYSTORE_PASSWORD")
+            def kAlias = System.getenv("KEY_ALIAS")
+            def kPass = System.getenv("KEY_PASSWORD")
+            if (ksFile.exists() && ksPass && kAlias && kPass) {
                 storeFile ksFile
-                storePassword System.getenv("KEYSTORE_PASSWORD") ?: "sikarcis2026"
-                keyAlias System.getenv("KEY_ALIAS") ?: "sikarcis"
-                keyPassword System.getenv("KEY_PASSWORD") ?: "sikarcis2026"
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
             }
         }
     }
@@ -33,7 +36,7 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            if (file("release-key.jks").exists()) {
+            if (file("release-key.jks").exists() && System.getenv("KEYSTORE_PASSWORD") && System.getenv("KEY_PASSWORD")) {
                 signingConfig signingConfigs.release
             } else {
                 signingConfig signingConfigs.debug

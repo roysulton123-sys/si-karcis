@@ -1,12 +1,13 @@
-const APP_VERSION = '1.2.7';
-const CACHE_NAME = 'sikarcis-shell-v12';
+const APP_VERSION = '1.2.8';
+const CACHE_NAME = 'sikarcis-shell-v13';
 const PRECACHE_URLS = [
   './',
   './index.html',
   './dashboard.html',
-  './css/style.css?v=1.2.7',
-  './js/app.js?v=1.2.7',
+  './css/style.css?v=1.2.8',
+  './js/app.js?v=1.2.8',
   './js/firebase-config.js',
+  './js/security-utils.js',
   './assets/app-icon.png',
   './assets/app-icon-192.png',
   './assets/logo-kab-malang.png',

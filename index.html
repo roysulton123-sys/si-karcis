@@ -34,7 +34,7 @@
       }
     };
   </script>
-  <link rel="stylesheet" href="./css/style.css?v=1.2.7" />
+  <link rel="stylesheet" href="./css/style.css?v=1.2.8" />
   <style>
     /* Tekstur halus latar belakang: gradasi Navy ke Slate + pola perforasi karcis */
     .ticket-bg-pattern {
@@ -175,6 +175,7 @@
                   id="login-email"
                   type="text"
                   required
+                  maxlength="120"
                   autocomplete="username"
                   placeholder="Nama lengkap atau email"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
@@ -188,6 +189,7 @@
                     id="login-password"
                     type="password"
                     required
+                    maxlength="128"
                     autocomplete="current-password"
                     placeholder="Kata sandi"
                     class="w-full pl-3.5 pr-11 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
@@ -240,6 +242,8 @@
                   id="reg-nama"
                   type="text"
                   required
+                  minlength="2"
+                  maxlength="80"
                   autocomplete="name"
                   placeholder="Nama lengkap"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
@@ -252,6 +256,8 @@
                   id="reg-unit"
                   type="text"
                   required
+                  minlength="2"
+                  maxlength="100"
                   placeholder="Unit atau lokasi tugas"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
                 />
@@ -263,9 +269,10 @@
                   id="reg-password"
                   type="password"
                   required
-                  minlength="6"
+                  minlength="8"
+                  maxlength="128"
                   autocomplete="new-password"
-                  placeholder="Minimal 6 karakter"
+                  placeholder="Minimal 8 karakter (huruf dan angka)"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
                 />
               </div>
@@ -276,7 +283,8 @@
                   id="reg-password-confirm"
                   type="password"
                   required
-                  minlength="6"
+                  minlength="8"
+                  maxlength="128"
                   autocomplete="new-password"
                   placeholder="Ketik ulang kata sandi"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
@@ -314,7 +322,7 @@
               </div>
               <a
                 id="btn-download-android-apk"
-                href="./apk/SI-KARCIS-Dispora.apk?v=1.2.7"
+                href="./apk/SI-KARCIS-Dispora.apk?v=1.2.8"
                 download="SI-KARCIS-Dispora.apk"
                 class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition shrink-0"
               >
@@ -335,9 +343,21 @@
       auth,
       db,
       isFirebaseConfigured,
-      DEFAULT_ADMIN_ACCOUNT,
+      ADMIN_EMAIL_WHITELIST,
       isAdminEmail
     } from './js/firebase-config.js';
+    import {
+      sanitizePlainText,
+      sanitizeEmailInput,
+      validatePasswordStrength,
+      sanitizeUserRecord,
+      toSessionSummary,
+      generateSaltHex,
+      hashPasswordLocal,
+      verifyPasswordLocal,
+      getSafeErrorMessage,
+      createSafeUserError
+    } from './js/security-utils.js';
     import {
       signInWithEmailAndPassword,
       createUserWithEmailAndPassword,
@@ -347,10 +367,8 @@
     import {
       doc,
       getDoc,
-      getDocs,
       setDoc,
       addDoc,
-      onSnapshot,
       collection,
       serverTimestamp
     } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
@@ -400,7 +418,7 @@
     }
 
     // ========================================================================
-    // AUTHENTICATION & REGISTRATION LOGIC
+    // AUTHENTICATION & REGISTRATION LOGIC (HARDENED RBAC)
     // ========================================================================
     const tabBtnLogin = document.getElementById('tab-btn-login');
     const tabBtnRegister = document.getElementById('tab-btn-register');
@@ -439,7 +457,7 @@
       const el = document.createElement('div');
       el.className = `pointer-events-auto toast-enter flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-xs sm:text-sm font-medium ${styles[type] || styles.info}`;
       el.innerHTML = `<span class="flex-1 leading-snug"></span><button type="button" class="opacity-80 hover:opacity-100 text-xs font-bold px-1">&times;</button>`;
-      el.querySelector('span').textContent = message;
+      el.querySelector('span').textContent = sanitizePlainText(message, { maxLen: 220 });
       el.querySelector('button').addEventListener('click', () => el.remove());
       toastContainer.appendChild(el);
       setTimeout(() => {
@@ -456,7 +474,7 @@
         success: 'border-emerald-200 bg-emerald-50 text-emerald-900'
       };
       alertBox.className = `mb-5 rounded-xl border px-4 py-3 text-xs sm:text-sm flex items-start gap-2.5 ${palette[type] || palette.error}`;
-      alertText.textContent = message;
+      alertText.textContent = sanitizePlainText(message, { maxLen: 260 });
       alertBox.classList.remove('hidden');
     }
 
@@ -492,8 +510,7 @@
     });
 
     function buildPetugasEmail(nama) {
-      const slug = String(nama || '')
-        .trim()
+      const slug = sanitizePlainText(nama, { maxLen: 80 })
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -503,11 +520,11 @@
     }
 
     function resolveLoginEmail(rawInput) {
-      const clean = String(rawInput || '').trim().toLowerCase();
+      const clean = sanitizePlainText(rawInput, { maxLen: 120 }).toLowerCase();
       if (!clean) return '';
-      if (clean.includes('@')) return clean;
-      if (clean === 'admin' || clean === DEFAULT_ADMIN_ACCOUNT.nama.toLowerCase()) {
-        return DEFAULT_ADMIN_ACCOUNT.email.toLowerCase();
+      if (clean.includes('@')) return sanitizeEmailInput(clean);
+      if (clean === 'admin' && ADMIN_EMAIL_WHITELIST.length > 0) {
+        return ADMIN_EMAIL_WHITELIST[0];
       }
       return buildPetugasEmail(clean);
     }
@@ -516,25 +533,7 @@
       try {
         const raw = localStorage.getItem(LOCAL_KEYS.USERS);
         const list = raw ? JSON.parse(raw) : [];
-        const hasAdmin = list.some(
-          (u) => String(u.email || '').toLowerCase() === DEFAULT_ADMIN_ACCOUNT.email.toLowerCase()
-        );
-        if (!hasAdmin) {
-          list.unshift({
-            uid: 'admin_default_uid',
-            nama: DEFAULT_ADMIN_ACCOUNT.nama,
-            nip: DEFAULT_ADMIN_ACCOUNT.nip,
-            unitTugas: DEFAULT_ADMIN_ACCOUNT.unitTugas,
-            noHp: DEFAULT_ADMIN_ACCOUNT.noHp,
-            email: DEFAULT_ADMIN_ACCOUNT.email,
-            password: DEFAULT_ADMIN_ACCOUNT.password,
-            role: 'admin',
-            status: 'approved',
-            createdAt: new Date().toISOString()
-          });
-          localStorage.setItem(LOCAL_KEYS.USERS, JSON.stringify(list));
-        }
-        return list;
+        return Array.isArray(list) ? list : [];
       } catch {
         return [];
       }
@@ -544,7 +543,7 @@
       localStorage.setItem(LOCAL_KEYS.USERS, JSON.stringify(list));
     }
 
-    function appendLocalLog(aksi, detail, userEmail) {
+    function appendLocalLog(aksi, detail, userEmail, userUid = '') {
       try {
         const raw = localStorage.getItem(LOCAL_KEYS.LOGS);
         const list = raw ? JSON.parse(raw) : [];
@@ -552,141 +551,70 @@
           id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
           tahun: String(new Date().getFullYear()),
           waktu: new Date().toISOString(),
-          aksi,
-          detail,
-          userEmail
+          aksi: sanitizePlainText(aksi, { maxLen: 60 }),
+          detail: sanitizePlainText(detail, { maxLen: 400 }),
+          userEmail: sanitizeEmailInput(userEmail),
+          userUid: sanitizePlainText(userUid, { maxLen: 100 })
         });
-        localStorage.setItem(LOCAL_KEYS.LOGS, JSON.stringify(list));
+        localStorage.setItem(LOCAL_KEYS.LOGS, JSON.stringify(list.slice(0, 300)));
       } catch {
-        // ignore
+        // Abaikan jika penyimpanan lokal penuh
       }
     }
 
-    function isCloudFallbackError(err) {
-      const code = String(err?.code || '').toLowerCase();
-      const msg = String(err?.message || '').toLowerCase();
-      return (
-        code === 'auth/configuration-not-found' ||
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/admin-restricted-operation' ||
-        code === 'auth/network-request-failed' ||
-        code === 'permission-denied' ||
-        code === 'unavailable' ||
-        code === 'failed-precondition' ||
-        code === 'not-found' ||
-        msg.includes('cloud firestore api has not been used') ||
-        msg.includes('permission-denied') ||
-        msg.includes('missing or insufficient permissions') ||
-        msg.includes('configuration-not-found') ||
-        msg.includes('operation-not-allowed')
-      );
-    }
+    function setupLocalAdminBootstrapBanner() {
+      if (!localModeBanner) return;
+      const localUsers = getLocalUsers();
+      const hasLocalAdmin = localUsers.some((u) => u.role === 'admin' && u.passwordHash);
+      if (hasLocalAdmin) {
+        localModeBanner.className = 'mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900';
+        localModeBanner.textContent = 'Mode Lokal Offline aktif (konfigurasi Firebase pada .env belum diisi).';
+        return;
+      }
 
-    async function syncUsersWithCloudFirestore() {
-      const localList = getLocalUsers();
-      try {
-        const snap = await getDocs(collection(db, 'karcis_users'));
-        const cloudMap = new Map();
-        snap.forEach((docSnap) => {
-          const d = docSnap.data() || {};
-          const uid = d.uid || docSnap.id;
-          cloudMap.set(uid, { ...d, uid });
+      localModeBanner.className = 'mb-4 rounded-xl border border-blue-200 bg-blue-50/90 p-3.5 text-xs text-slate-800 space-y-2.5';
+      localModeBanner.innerHTML = `
+        <p class="font-bold text-blue-900">Mode Pengembangan Lokal (Tanpa Firebase Cloud)</p>
+        <p class="text-slate-600 leading-relaxed">Buat akun Administrator lokal pertama secara aman (tidak ada kata sandi bawaan tersimpan di kode):</p>
+        <div class="grid grid-cols-1 gap-2">
+          <input id="local-setup-email" type="email" maxlength="120" placeholder="Email admin lokal (misal: admin@instansi.go.id)" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs" />
+          <input id="local-setup-pass" type="password" minlength="8" maxlength="128" placeholder="Kata sandi minimal 8 karakter (huruf & angka)" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs" />
+          <button type="button" id="btn-setup-local-admin" class="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs">Buat Admin Lokal</button>
+        </div>
+      `;
+
+      document.getElementById('btn-setup-local-admin')?.addEventListener('click', async () => {
+        const emailVal = sanitizeEmailInput(document.getElementById('local-setup-email')?.value || '');
+        const passVal = document.getElementById('local-setup-pass')?.value || '';
+        if (!emailVal || !emailVal.includes('@')) {
+          showAlert('Masukkan email Administrator lokal yang valid.', 'warning');
+          return;
+        }
+        const pwCheck = validatePasswordStrength(passVal);
+        if (!pwCheck.valid) {
+          showAlert(pwCheck.message, 'warning');
+          return;
+        }
+        const salt = generateSaltHex(16);
+        const { hash } = await hashPasswordLocal(passVal, salt);
+        const list = getLocalUsers();
+        list.unshift({
+          uid: 'local-admin-' + Date.now(),
+          nama: 'Administrator SI-KARCIS',
+          nip: '-',
+          unitTugas: 'Pengelola Retribusi Daerah',
+          noHp: '-',
+          email: emailVal,
+          passwordHash: hash,
+          passwordSalt: salt,
+          role: 'admin',
+          status: 'approved',
+          createdAt: new Date().toISOString()
         });
-
-        // Pastikan Akun Admin Utama tersedia di Cloud Firestore
-        const hasAdminInCloud = Array.from(cloudMap.values()).some(
-          (u) => String(u.email || '').toLowerCase() === DEFAULT_ADMIN_ACCOUNT.email.toLowerCase()
-        );
-        if (!hasAdminInCloud) {
-          const adminDoc = {
-            uid: 'admin_default_uid',
-            nama: DEFAULT_ADMIN_ACCOUNT.nama,
-            nip: DEFAULT_ADMIN_ACCOUNT.nip,
-            unitTugas: DEFAULT_ADMIN_ACCOUNT.unitTugas,
-            noHp: DEFAULT_ADMIN_ACCOUNT.noHp,
-            email: DEFAULT_ADMIN_ACCOUNT.email,
-            password: DEFAULT_ADMIN_ACCOUNT.password,
-            role: 'admin',
-            status: 'approved',
-            createdAt: new Date().toISOString()
-          };
-          await setDoc(doc(db, 'karcis_users', adminDoc.uid), adminDoc, { merge: true });
-          cloudMap.set(adminDoc.uid, adminDoc);
-        }
-
-        // Jika Cloud benar-benar kosong saat migrasi perdana, unggah akun lokal non-dummy
-        const syncedLocalFlag = localStorage.getItem('sikarcis_users_migrated_cloud_v2');
-        if (!syncedLocalFlag && snap.empty) {
-          for (const locUser of localList) {
-            if (!locUser.uid || locUser.uid === 'local-admin-001') continue;
-            const existsInCloud = Array.from(cloudMap.values()).some(
-              (cu) =>
-                cu.uid === locUser.uid ||
-                String(cu.email || '').toLowerCase() === String(locUser.email || '').toLowerCase() ||
-                String(cu.nama || '').trim().toLowerCase() === String(locUser.nama || '').trim().toLowerCase()
-            );
-            if (!existsInCloud) {
-              await setDoc(doc(db, 'karcis_users', locUser.uid), locUser, { merge: true });
-              cloudMap.set(locUser.uid, locUser);
-            }
-          }
-        }
-        if (!syncedLocalFlag) {
-          localStorage.setItem('sikarcis_users_migrated_cloud_v2', '1');
-        }
-
-        const merged = Array.from(cloudMap.values());
-        saveLocalUsers(merged);
-        return merged;
-      } catch {
-        return localList;
-      }
-    }
-
-    function startLoginPageUsersLiveSync() {
-      if (!isFirebaseConfigured()) return;
-      try {
-        onSnapshot(
-          collection(db, 'karcis_users'),
-          (snapshot) => {
-            const list = [];
-            snapshot.forEach((docSnap) => {
-              const d = docSnap.data() || {};
-              list.push({ ...d, uid: d.uid || docSnap.id });
-            });
-            if (list.length > 0) {
-              saveLocalUsers(list);
-            }
-          },
-          () => {
-            // Abaikan error sementara listener login; akan disinkronkan saat login/fokus
-          }
-        );
-      } catch {
-        // Fallback aman ke sync manual
-      }
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          syncUsersWithCloudFirestore();
-        }
+        saveLocalUsers(list);
+        setupLocalAdminBootstrapBanner();
+        showAlert('Akun Administrator lokal berhasil dibuat. Silakan masuk menggunakan form login.', 'success');
       });
-      window.addEventListener('focus', () => {
-        syncUsersWithCloudFirestore();
-      });
-      window.addEventListener('online', () => {
-        syncUsersWithCloudFirestore();
-      });
-      window.addEventListener('sikarcis-force-sync', () => {
-        syncUsersWithCloudFirestore();
-      });
-      window.addEventListener('sikarcis-native-resume', () => {
-        syncUsersWithCloudFirestore();
-      });
-      setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          syncUsersWithCloudFirestore();
-        }
-      }, 4000);
     }
 
     function setupAndroidAndPwaLoginUI() {
@@ -720,9 +648,9 @@
       ) {
         let swRefreshing = false;
         navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!swRefreshing && !location.search.includes('v=1.2.7')) {
+          if (!swRefreshing && !location.search.includes('v=1.2.8')) {
             swRefreshing = true;
-            window.location.replace('./index.html?v=1.2.7');
+            window.location.replace('./index.html?v=1.2.8');
           }
         });
         navigator.serviceWorker
@@ -732,91 +660,156 @@
       }
     }
 
+    async function fetchVerifiedCloudProfile(firebaseUser) {
+      if (!firebaseUser || !db) return null;
+      const snap = await getDoc(doc(db, 'karcis_users', firebaseUser.uid));
+      if (!snap.exists()) {
+        const tokenRes = await firebaseUser.getIdTokenResult();
+        if (tokenRes?.claims?.admin === true) {
+          return {
+            uid: firebaseUser.uid,
+            nama: sanitizePlainText(firebaseUser.displayName || 'Administrator SI-KARCIS', { maxLen: 100 }),
+            unitTugas: 'Pengelola Sistem',
+            email: sanitizeEmailInput(firebaseUser.email || ''),
+            role: 'admin',
+            status: 'approved'
+          };
+        }
+        return null;
+      }
+      return sanitizeUserRecord({ ...snap.data(), uid: firebaseUser.uid });
+    }
+
     async function performCloudOrLocalLogin(rawIdentifier, email, password) {
-      const users = await syncUsersWithCloudFirestore();
-      const inputLower = rawIdentifier.toLowerCase();
-      const found = users.find((u) => {
-        const matchAccount =
-          String(u.email || '').toLowerCase() === inputLower ||
-          String(u.email || '').toLowerCase() === email ||
-          String(u.nama || '').trim().toLowerCase() === inputLower;
-        if (!matchAccount) return false;
-        if (u.password) return u.password === password;
-        if (isAdminEmail(u.email)) return password === DEFAULT_ADMIN_ACCOUNT.password;
-        return false;
-      });
-      if (!found) {
-        throw new Error('Nama lengkap / email atau kata sandi tidak sesuai.');
+      if (isFirebaseConfigured() && auth && db) {
+        const cred = await signInWithEmailAndPassword(auth, email, password);
+        const profile = await fetchVerifiedCloudProfile(cred.user);
+
+        if (!profile) {
+          await signOut(auth);
+          throw createSafeUserError('Profil akun tidak ditemukan atau belum diaktifkan Administrator.');
+        }
+        if (profile.status === 'pending') {
+          await signOut(auth);
+          showAlert('Akun Anda sedang menunggu persetujuan Administrator.', 'warning');
+          showToast('Menunggu persetujuan Admin.', 'warning');
+          return false;
+        }
+        if (profile.status !== 'approved' || (profile.role !== 'admin' && profile.role !== 'user')) {
+          await signOut(auth);
+          showAlert('Akun Anda telah ditolak atau dinonaktifkan oleh Administrator.', 'error');
+          return false;
+        }
+
+        localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(toSessionSummary(profile)));
+        showToast(`Selamat datang, ${profile.nama}!`, 'success');
+        window.location.replace('./dashboard.html?v=1.2.8');
+        return true;
+      }
+
+      // Mode Fallback Lokal (hanya bila Firebase belum dikonfigurasi di .env)
+      const users = getLocalUsers();
+      const inputLower = sanitizePlainText(rawIdentifier, { maxLen: 120 }).toLowerCase();
+      const found = users.find(
+        (u) =>
+          sanitizeEmailInput(u.email) === inputLower ||
+          sanitizeEmailInput(u.email) === email ||
+          sanitizePlainText(u.nama, { maxLen: 100 }).toLowerCase() === inputLower
+      );
+      if (!found || !(await verifyPasswordLocal(password, found))) {
+        throw createSafeUserError('Nama lengkap / email atau kata sandi tidak sesuai.', 'auth/invalid-credential');
       }
       if (found.status === 'pending') {
         showAlert('Akun Anda sedang menunggu persetujuan Administrator.', 'warning');
         showToast('Menunggu persetujuan Admin.', 'warning');
         return false;
       }
-      if (found.status === 'rejected') {
+      if (found.status !== 'approved') {
         showAlert('Pengajuan akun Anda telah ditolak atau dinonaktifkan oleh Administrator.', 'error');
         return false;
       }
-      localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(found));
-      showToast(`Selamat datang, ${found.nama}!`, 'success');
-      window.location.replace('./dashboard.html?v=1.2.7');
+
+      const safeSummary = toSessionSummary(found);
+      localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(safeSummary));
+      showToast(`Selamat datang, ${safeSummary.nama}!`, 'success');
+      window.location.replace('./dashboard.html?v=1.2.8');
       return true;
     }
 
-    async function performCloudOrLocalRegister(nama, unitTugas, internalEmail, password, assignedRole, assignedStatus) {
-      const users = await syncUsersWithCloudFirestore();
-      if (
-        users.some(
-          (u) =>
-            String(u.email || '').toLowerCase() === internalEmail ||
-            String(u.nama || '').trim().toLowerCase() === nama.toLowerCase()
-        )
-      ) {
-        throw new Error(
-          'Nama lengkap tersebut sudah terdaftar. Tambahkan pembeda pada nama (misal: Budi Santoso 2).'
-        );
-      }
+    async function performCloudOrLocalRegister(nama, unitTugas, internalEmail, password) {
+      const cleanNama = sanitizePlainText(nama, { maxLen: 80 });
+      const cleanUnit = sanitizePlainText(unitTugas, { maxLen: 100 });
+      const cleanEmail = sanitizeEmailInput(internalEmail);
 
-      const newUser = {
-        uid: 'user_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
-        nama,
-        unitTugas,
-        email: internalEmail,
-        loginType: 'nama',
-        password,
-        role: assignedRole,
-        status: assignedStatus,
-        createdAt: new Date().toISOString()
-      };
-
-      try {
-        await setDoc(doc(db, 'karcis_users', newUser.uid), newUser);
-        await addDoc(collection(db, 'karcis_logs'), {
-          tahun: String(new Date().getFullYear()),
-          waktu: new Date().toISOString(),
-          aksi: 'DAFTAR_AKUN',
-          detail: `Pendaftaran akun petugas: ${nama} (${unitTugas})`,
-          userEmail: internalEmail
-        });
-        if (typeof BroadcastChannel !== 'undefined') {
-          try {
-            const ch = new BroadcastChannel('sikarcis_sync_v1');
-            ch.postMessage({ type: 'data-updated', scope: 'users', ts: Date.now() });
-            ch.close();
-          } catch {}
+      if (isFirebaseConfigured() && auth && db) {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        const uid = cred.user.uid;
+        try {
+          await setDoc(doc(db, 'karcis_users', uid), {
+            uid,
+            nama: cleanNama,
+            nip: '-',
+            unitTugas: cleanUnit,
+            noHp: '-',
+            email: cleanEmail,
+            loginType: 'nama',
+            role: 'user',
+            status: 'pending',
+            allowedFacilityIds: [],
+            allowedFacilityNames: [],
+            createdAt: serverTimestamp()
+          });
+          await addDoc(collection(db, 'karcis_logs'), {
+            tahun: String(new Date().getFullYear()),
+            waktu: new Date().toISOString(),
+            aksi: 'DAFTAR_AKUN',
+            detail: `Pendaftaran akun petugas: ${cleanNama} (${cleanUnit})`,
+            userEmail: cleanEmail,
+            userUid: uid
+          });
+        } finally {
+          // Wajib sign out karena akun berstatus pending menunggu persetujuan Admin
+          await signOut(auth).catch(() => {});
         }
-      } catch {
-        // Fallback ke local bila sedang offline
-      }
+      } else {
+        const users = getLocalUsers();
+        if (
+          users.some(
+            (u) =>
+              sanitizeEmailInput(u.email) === cleanEmail ||
+              sanitizePlainText(u.nama, { maxLen: 80 }).toLowerCase() === cleanNama.toLowerCase()
+          )
+        ) {
+          throw createSafeUserError(
+            'Nama lengkap tersebut sudah terdaftar. Tambahkan pembeda pada nama (misal: Budi Santoso 2).'
+          );
+        }
 
-      users.push(newUser);
-      saveLocalUsers(users);
-      appendLocalLog('DAFTAR_AKUN', `Pendaftaran akun petugas: ${nama} (${unitTugas})`, internalEmail);
+        const salt = generateSaltHex(16);
+        const { hash } = await hashPasswordLocal(password, salt);
+        const uid = 'user_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        users.push({
+          uid,
+          nama: cleanNama,
+          unitTugas: cleanUnit,
+          email: cleanEmail,
+          loginType: 'nama',
+          passwordHash: hash,
+          passwordSalt: salt,
+          role: 'user',
+          status: 'pending',
+          allowedFacilityIds: [],
+          allowedFacilityNames: [],
+          createdAt: new Date().toISOString()
+        });
+        saveLocalUsers(users);
+        appendLocalLog('DAFTAR_AKUN', `Pendaftaran akun petugas: ${cleanNama} (${cleanUnit})`, cleanEmail, uid);
+      }
 
       registerForm.reset();
       switchTab('login');
       showAlert(
-        `Pendaftaran berhasil dikirim. Gunakan nama "${nama}" untuk masuk setelah disetujui Admin.`,
+        `Pendaftaran berhasil dikirim. Gunakan nama "${cleanNama}" untuk masuk setelah disetujui Admin.`,
         'success'
       );
       showToast('Pendaftaran terkirim! Menunggu persetujuan Admin.', 'success');
@@ -824,29 +817,46 @@
 
     (async function checkInitialSession() {
       setupAndroidAndPwaLoginUI();
-      getLocalUsers();
-      if (!isFirebaseConfigured()) {
-        localModeBanner.classList.remove('hidden');
-      } else {
-        startLoginPageUsersLiveSync();
+
+      if (isFirebaseConfigured() && auth && db) {
+        onAuthStateChanged(auth, async (fbUser) => {
+          if (isProcessingExplicitAuth) return;
+          if (!fbUser) {
+            localStorage.removeItem(LOCAL_KEYS.SESSION);
+            return;
+          }
+          try {
+            const profile = await fetchVerifiedCloudProfile(fbUser);
+            if (profile && profile.status === 'approved' && (profile.role === 'admin' || profile.role === 'user')) {
+              localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(toSessionSummary(profile)));
+              window.location.replace('./dashboard.html?v=1.2.8');
+            } else {
+              await signOut(auth).catch(() => {});
+              localStorage.removeItem(LOCAL_KEYS.SESSION);
+            }
+          } catch {
+            localStorage.removeItem(LOCAL_KEYS.SESSION);
+          }
+        });
+        return;
       }
+
+      // Mode Fallback Lokal
+      setupLocalAdminBootstrapBanner();
       const existingSession = localStorage.getItem(LOCAL_KEYS.SESSION);
       if (existingSession) {
         try {
           const parsed = JSON.parse(existingSession);
-          const users = await syncUsersWithCloudFirestore();
+          const users = getLocalUsers();
           const freshUser = users.find(
-            (u) =>
-              u.uid === parsed.uid ||
-              String(u.email || '').toLowerCase() === String(parsed.email || '').toLowerCase()
+            (u) => u.uid === parsed?.uid && u.status === 'approved'
           );
-          if (freshUser && (freshUser.role === 'admin' || freshUser.status === 'approved')) {
-            localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(freshUser));
-            window.location.replace('./dashboard.html?v=1.2.7');
+          if (freshUser) {
+            localStorage.setItem(LOCAL_KEYS.SESSION, JSON.stringify(toSessionSummary(freshUser)));
+            window.location.replace('./dashboard.html?v=1.2.8');
             return;
-          } else {
-            localStorage.removeItem(LOCAL_KEYS.SESSION);
           }
+          localStorage.removeItem(LOCAL_KEYS.SESSION);
         } catch {
           localStorage.removeItem(LOCAL_KEYS.SESSION);
         }
@@ -857,7 +867,7 @@
       e.preventDefault();
       hideAlert();
 
-      const rawIdentifier = loginEmail.value.trim();
+      const rawIdentifier = sanitizePlainText(loginEmail.value, { maxLen: 120 });
       const password = loginPassword.value;
 
       if (!rawIdentifier || !password) {
@@ -875,14 +885,14 @@
         isProcessingExplicitAuth = true;
         await performCloudOrLocalLogin(rawIdentifier, email, password);
       } catch (err) {
-        const msg = err?.message || 'Nama lengkap / email atau kata sandi salah.';
+        const msg = getSafeErrorMessage(err, 'Nama lengkap / email atau kata sandi tidak sesuai.');
         showAlert(msg, 'error');
         showToast(msg, 'error');
       } finally {
         isProcessingExplicitAuth = false;
         loginSubmitBtn.disabled = false;
         loginSpinner.classList.add('hidden');
-        loginBtnLabel.textContent = 'Masuk ke Sistem';
+        loginBtnLabel.textContent = 'Masuk';
       }
     });
 
@@ -890,8 +900,8 @@
       e.preventDefault();
       hideAlert();
 
-      const nama = document.getElementById('reg-nama').value.trim();
-      const unitTugas = document.getElementById('reg-unit').value.trim();
+      const nama = sanitizePlainText(document.getElementById('reg-nama').value, { maxLen: 80 });
+      const unitTugas = sanitizePlainText(document.getElementById('reg-unit').value, { maxLen: 100 });
       const password = document.getElementById('reg-password').value;
       const passwordConfirm = document.getElementById('reg-password-confirm').value;
 
@@ -900,13 +910,14 @@
         return;
       }
 
-      if (!/[a-zA-Z0-9]/.test(nama)) {
-        showAlert('Masukkan nama lengkap yang valid.', 'warning');
+      if (!/^[a-zA-Z0-9\s.,'-]{2,80}$/.test(nama)) {
+        showAlert('Masukkan nama lengkap yang valid (2-80 karakter huruf/angka).', 'warning');
         return;
       }
 
-      if (password.length < 6) {
-        showAlert('Kata sandi minimal 6 karakter.', 'warning');
+      const pwValidation = validatePasswordStrength(password);
+      if (!pwValidation.valid) {
+        showAlert(pwValidation.message, 'warning');
         return;
       }
 
@@ -927,9 +938,9 @@
 
       try {
         isProcessingExplicitAuth = true;
-        await performCloudOrLocalRegister(nama, unitTugas, internalEmail, password, 'user', 'pending');
+        await performCloudOrLocalRegister(nama, unitTugas, internalEmail, password);
       } catch (err) {
-        const msg = err?.message || 'Gagal mengirim pendaftaran.';
+        const msg = getSafeErrorMessage(err, 'Gagal mengirim pendaftaran. Silakan coba lagi.');
         showAlert(msg, 'error');
         showToast(msg, 'error');
       } finally {

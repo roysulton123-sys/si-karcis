@@ -21,19 +21,38 @@ jobs:
           fetch-depth: 0
 
       - name: Sync Web Assets & Icons to Android Project
-        run: node scripts/sync-android-assets.mjs
+        env:
+          APP_ENV: production
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_AUTH_DOMAIN: ${{ secrets.FIREBASE_AUTH_DOMAIN }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
+        run: node scripts/sync-android-assets.mjs --with-env
 
-      - name: Generate Release Keystore
+      - name: Generate Ephemeral CI Keystore
+        env:
+          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           rm -f android/app/release-key.jks
+          KS_PASS="${SECRET_KS_PASS:-$(openssl rand -hex 16)}"
+          K_ALIAS="${SECRET_KEY_ALIAS:-sikarcis}"
+          K_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
+          echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${K_ALIAS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${K_PASS}" >> "$GITHUB_ENV"
           keytool -genkeypair -v \
             -keystore android/app/release-key.jks \
-            -alias sikarcis \
+            -alias "${K_ALIAS}" \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -storepass sikarcis2026 \
-            -keypass sikarcis2026 \
+            -storepass "${KS_PASS}" \
+            -keypass "${K_PASS}" \
             -dname "CN=Dispora Kabupaten Malang, OU=SI-KARCIS, O=Pemerintah Kabupaten Malang, L=Malang, ST=Jawa Timur, C=ID"
 
       - name: Install Gradle 8.6 & Assemble Signed Release APK

@@ -2,21 +2,25 @@
  * Sinkronisasi aset web (index.html, dashboard.html, css/, js/, assets/)
  * ke dalam proyek Android Native (android/app/src/main/assets/www/)
  * serta ikon peluncur aplikasi dari assets/logo-kab-malang.png.
+ * Catatan Keamanan: berkas env.generated.js / .env tidak pernah ikut disalin ke Git repo Android.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateEnvConfig } from './generate-env-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const androidWwwDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'assets', 'www');
 const androidResDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'res');
+const withEnv = process.argv.includes('--with-env');
 
 function copyRecursive(src, dest) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src)) {
+      if (!withEnv && entry === 'env.generated.js') continue;
       copyRecursive(path.join(src, entry), path.join(dest, entry));
     }
   } else {
@@ -44,6 +48,13 @@ for (const dir of dirs) {
   }
 }
 
+if (withEnv) {
+  generateEnvConfig({
+    targetFile: path.join(androidWwwDir, 'js', 'env.generated.js'),
+    quiet: true
+  });
+}
+
 // Salin ikon aplikasi SI-KARCIS ke drawable Android (adaptive icon) dan pertahankan mipmap presisi
 const drawableDir = path.join(androidResDir, 'drawable');
 fs.mkdirSync(drawableDir, { recursive: true });
@@ -63,7 +74,6 @@ if (fs.existsSync(bgSrc)) {
   fs.copyFileSync(bgSrc, path.join(drawableDir, 'ic_launcher_bg.png'));
 }
 
-// Fallback isi mipmap hanya jika belum ada (agar mipmap presisi multi-DPI tidak tertimpa)
 const fallbackIcon = path.join(rootDir, 'assets', 'app-icon-192.png');
 if (fs.existsSync(fallbackIcon)) {
   const mipmapDirs = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
@@ -79,4 +89,4 @@ if (fs.existsSync(fallbackIcon)) {
   }
 }
 
-console.log('[OK] Aset web & ikon Android berhasil disinkronkan ke android/app/src/main/assets/www/');
+console.log('[OK] Aset web aman & ikon Android berhasil disinkronkan ke android/app/src/main/assets/www/');

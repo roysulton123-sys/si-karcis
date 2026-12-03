@@ -1,0 +1,323 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // HELPER AUTENTIKASI, RBAC & VALIDASI SKEMA SERVER-SIDE
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/karcis_users/$(request.auth.uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function currentUserData() {
+      return get(userDocPath()).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        (
+          hasUserProfile() &&
+          currentUserData().role == 'admin' &&
+          currentUserData().status == 'approved'
+        )
+      );
+    }
+
+    function isApprovedUser() {
+      return isSignedIn() &&
+        hasUserProfile() &&
+        currentUserData().status == 'approved' &&
+        (currentUserData().role == 'user' || currentUserData().role == 'admin');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isAllowedFacilityForRequester(facId, facName) {
+      return isAdmin() || (
+        hasUserProfile() &&
+        (
+          ('allowedFacilityIds' in currentUserData() &&
+            currentUserData().allowedFacilityIds is list &&
+            facId in currentUserData().allowedFacilityIds) ||
+          ('allowedFacilityNames' in currentUserData() &&
+            currentUserData().allowedFacilityNames is list &&
+            facName in currentUserData().allowedFacilityNames)
+        )
+      );
+    }
+
+    // =========================================================================
+    // 1. KOLEKSI AKUN PENGGUNA (karcis_users)
+    //    - Mencegah scraping daftar akun, mencegah password plaintext, dan
+    //      mencegah privilege escalation (self-promotion menjadi admin).
+    // =========================================================================
+    match /karcis_users/{userId} {
+      allow get: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
+      allow list: if isAdmin();
+
+      // Pendaftaran mandiri wajib berstatus 'pending' & role 'user';
+      // atau Admin mendaftarkan Petugas baru (tetap terbatas hanya role 'user').
+      allow create: if (
+        (
+          isSignedIn() &&
+          request.auth.uid == userId &&
+          !exists(/databases/$(database)/documents/karcis_users/$(userId)) &&
+          request.resource.data.role == 'user' &&
+          request.resource.data.status == 'pending' &&
+          (!('allowedFacilityIds' in request.resource.data) ||
+            (request.resource.data.allowedFacilityIds is list && request.resource.data.allowedFacilityIds.size() == 0)) &&
+          (!('allowedFacilityNames' in request.resource.data) ||
+            (request.resource.data.allowedFacilityNames is list && request.resource.data.allowedFacilityNames.size() == 0))
+        ) || (
+          isAdmin() &&
+          request.resource.data.role == 'user' &&
+          request.resource.data.status in ['pending', 'approved'] &&
+          (!('allowedFacilityIds' in request.resource.data) ||
+            (request.resource.data.allowedFacilityIds is list && request.resource.data.allowedFacilityIds.size() <= 50)) &&
+          (!('allowedFacilityNames' in request.resource.data) ||
+            (request.resource.data.allowedFacilityNames is list && request.resource.data.allowedFacilityNames.size() <= 50))
+        )
+      ) &&
+      request.resource.data.keys().hasOnly([
+        'uid', 'nama', 'nip', 'unitTugas', 'noHp', 'email', 'loginType',
+        'role', 'status', 'allowedFacilityIds', 'allowedFacilityNames',
+        'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      !('password' in request.resource.data) &&
+      request.resource.data.uid == userId &&
+      isValidString(request.resource.data.nama, 2, 100) &&
+      isValidString(request.resource.data.unitTugas, 2, 120) &&
+      isValidString(request.resource.data.email, 5, 120) &&
+      isOptionalString(request.resource.data, 'nip', 40) &&
+      isOptionalString(request.resource.data, 'noHp', 30);
+
+      // Admin hanya dapat mengubah data operasional akun Petugas (bukan mengubah role menjadi admin)
+      allow update: if isAdmin() &&
+        resource.data.role == 'user' &&
+        request.resource.data.role == 'user' &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.status in ['pending', 'approved', 'rejected'] &&
+        !('password' in request.resource.data.diff(resource.data).affectedKeys()) &&
+        (!('password' in request.resource.data) || request.resource.data.diff(resource.data).removedKeys().hasAny(['password'])) &&
+        (!('allowedFacilityIds' in request.resource.data) ||
+          (request.resource.data.allowedFacilityIds is list && request.resource.data.allowedFacilityIds.size() <= 50)) &&
+        (!('allowedFacilityNames' in request.resource.data) ||
+          (request.resource.data.allowedFacilityNames is list && request.resource.data.allowedFacilityNames.size() <= 50));
+
+      // Admin tidak dapat menghapus dirinya sendiri atau sesama admin lewat klien
+      allow delete: if isAdmin() &&
+        userId != request.auth.uid &&
+        resource.data.role == 'user';
+    }
+
+    // =========================================================================
+    // 2. KOLEKSI MASTER FASILITAS & TARIF (karcis_facilities)
+    // =========================================================================
+    match /karcis_facilities/{facilityId} {
+      allow read: if isApprovedUser();
+
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly([
+          'namaFasilitas', 'tarifSatuan', 'kodeDefault', 'batasMinimum', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(request.resource.data.namaFasilitas, 2, 120) &&
+        isNumberInRange(request.resource.data.tarifSatuan, 0, 10000000) &&
+        request.resource.data.isActive is bool &&
+        (!('batasMinimum' in request.resource.data) || isIntInRange(request.resource.data.batasMinimum, 0, 100000));
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 3. KOLEKSI STOK KARCIS GUDANG (karcis_stock)
+    // =========================================================================
+    match /karcis_stock/{stockId} {
+      allow read: if isApprovedUser();
+
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly([
+          'tahun', 'tanggalMasuk', 'facilityId', 'jenisFasilitas', 'tarifSatuan',
+          'kodeHuruf', 'angkaMulai', 'angkaSampai', 'totalAwal',
+          'sisaStok', 'angkaSisaMulai', 'isReturBatch', 'sourceDistId', 'createdAt'
+        ]) &&
+        isValidString(request.resource.data.tahun, 4, 4) &&
+        isValidString(request.resource.data.facilityId, 1, 100) &&
+        isValidString(request.resource.data.jenisFasilitas, 2, 120) &&
+        isNumberInRange(request.resource.data.tarifSatuan, 0, 10000000) &&
+        isValidString(request.resource.data.kodeHuruf, 1, 16) &&
+        isIntInRange(request.resource.data.angkaMulai, 1, 9999999) &&
+        isIntInRange(request.resource.data.angkaSampai, request.resource.data.angkaMulai, 9999999) &&
+        isIntInRange(request.resource.data.totalAwal, 1, 1000000) &&
+        isIntInRange(request.resource.data.sisaStok, 0, request.resource.data.totalAwal) &&
+        isIntInRange(request.resource.data.angkaSisaMulai, 1, 10000000) &&
+        request.resource.data.isReturBatch is bool;
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 4. KOLEKSI DISTRIBUSI & SETORAN KARCIS (karcis_distribusi)
+    //    - Petugas HANYA dapat membaca distribusi yang ditujukan ke UID miliknya.
+    // =========================================================================
+    match /karcis_distribusi/{distId} {
+      allow read: if isAdmin() || (
+        isApprovedUser() &&
+        resource.data.userUid == request.auth.uid
+      );
+
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly([
+          'tahun', 'stockId', 'facilityId', 'tanggal', 'jenisFasilitas', 'tarifSatuan',
+          'penerima', 'userUid', 'userEmail', 'jumlahKeluar', 'jumlahTerjual', 'jumlahRetur',
+          'totalNominal', 'seriKeluar', 'seriTerjual', 'seriRetur',
+          'statusSetoran', 'catatan', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(request.resource.data.tahun, 4, 4) &&
+        isValidString(request.resource.data.facilityId, 1, 100) &&
+        isValidString(request.resource.data.jenisFasilitas, 2, 120) &&
+        isValidString(request.resource.data.penerima, 2, 150) &&
+        isNumberInRange(request.resource.data.tarifSatuan, 0, 10000000) &&
+        isIntInRange(request.resource.data.jumlahKeluar, 1, 1000000) &&
+        isIntInRange(request.resource.data.jumlahTerjual, 0, request.resource.data.jumlahKeluar) &&
+        isIntInRange(request.resource.data.jumlahRetur, 0, request.resource.data.jumlahKeluar) &&
+        isNumberInRange(request.resource.data.totalNominal, 0, 10000000000) &&
+        request.resource.data.statusSetoran in ['Belum Setor', 'Lunas Setor'] &&
+        isOptionalString(request.resource.data, 'catatan', 300);
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 5. KOLEKSI PERMINTAAN & PENGEMBALIAN KARCIS (karcis_requests)
+    //    - Petugas hanya dapat membaca dan membuat ajuan dengan UID miliknya,
+    //      status awal wajib 'Menunggu', serta fasilitas sesuai penugasan Admin.
+    //    - Persetujuan / Penolakan hanya dilakukan oleh Admin.
+    // =========================================================================
+    match /karcis_requests/{reqId} {
+      allow read: if isAdmin() || (
+        isApprovedUser() &&
+        resource.data.userUid == request.auth.uid
+      );
+
+      allow create: if (isAdmin() || isApprovedUser()) &&
+        request.resource.data.keys().hasOnly([
+          'tahun', 'jenisPengajuan', 'returMode', 'tanggalPermintaan',
+          'facilityId', 'jenisFasilitas', 'kodeSeriDiminta', 'tarifSatuan',
+          'jumlahDiminta', 'jumlahDigunakan', 'jumlahSisaDikembalikan',
+          'nominalSetoran', 'seriDigunakan', 'catatan', 'userUid', 'userEmail',
+          'namaPemohon', 'unitTugas', 'statusPermintaan', 'seriKeluarAsal',
+          'seriReturDiajukan', 'seriDiberikan', 'alasanPenolakan', 'distribusiId', 'createdAt'
+        ]) &&
+        request.resource.data.userUid == request.auth.uid &&
+        request.resource.data.statusPermintaan == 'Menunggu' &&
+        isValidString(request.resource.data.tahun, 4, 4) &&
+        isValidString(request.resource.data.facilityId, 1, 100) &&
+        isValidString(request.resource.data.jenisFasilitas, 2, 120) &&
+        isValidString(request.resource.data.namaPemohon, 2, 120) &&
+        isIntInRange(request.resource.data.jumlahDiminta, 1, 100000) &&
+        isNumberInRange(request.resource.data.tarifSatuan, 0, 10000000) &&
+        (!('jumlahDigunakan' in request.resource.data) || (
+          isIntInRange(request.resource.data.jumlahDigunakan, 0, request.resource.data.jumlahDiminta) &&
+          isIntInRange(request.resource.data.jumlahSisaDikembalikan, 0, request.resource.data.jumlahDiminta) &&
+          request.resource.data.jumlahDigunakan + request.resource.data.jumlahSisaDikembalikan == request.resource.data.jumlahDiminta
+        )) &&
+        (!('nominalSetoran' in request.resource.data) || isNumberInRange(request.resource.data.nominalSetoran, 0, 10000000000)) &&
+        isOptionalString(request.resource.data, 'seriDigunakan', 120) &&
+        isOptionalString(request.resource.data, 'catatan', 300) &&
+        isOptionalString(request.resource.data, 'kodeSeriDiminta', 16) &&
+        isOptionalString(request.resource.data, 'seriDiberikan', 0) &&
+        isOptionalString(request.resource.data, 'alasanPenolakan', 0) &&
+        (
+          isAllowedFacilityForRequester(
+            request.resource.data.facilityId,
+            request.resource.data.jenisFasilitas
+          ) ||
+          (
+            request.resource.data.jenisPengajuan in ['RETUR', 'SETORAN'] &&
+            request.resource.data.distribusiId is string &&
+            request.resource.data.distribusiId.size() > 0 &&
+            exists(/databases/$(database)/documents/karcis_distribusi/$(request.resource.data.distribusiId)) &&
+            get(/databases/$(database)/documents/karcis_distribusi/$(request.resource.data.distribusiId)).data.userUid == request.auth.uid
+          )
+        );
+
+      allow update: if isAdmin() &&
+        request.resource.data.userUid == resource.data.userUid &&
+        request.resource.data.statusPermintaan in ['Menunggu', 'Disetujui', 'Ditolak'] &&
+        isOptionalString(request.resource.data, 'alasanPenolakan', 300) &&
+        isOptionalString(request.resource.data, 'seriDiberikan', 120);
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 6. KOLEKSI AUDIT LOG AKTIVITAS (karcis_logs)
+    //    - Read & Delete eksklusif Admin. Tidak dapat diubah (immutable).
+    // =========================================================================
+    match /karcis_logs/{logId} {
+      allow read: if isAdmin();
+
+      allow create: if (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          request.resource.data.userUid == request.auth.uid &&
+          request.resource.data.aksi in ['DAFTAR_AKUN', 'PENGAJUAN_KARCIS', 'AJUAN_RETUR_KARCIS', 'AJUAN_SETORAN_KARCIS']
+        )
+      ) &&
+      request.resource.data.keys().hasOnly([
+        'tahun', 'waktu', 'aksi', 'detail', 'userEmail', 'userUid'
+      ]) &&
+      isValidString(request.resource.data.tahun, 4, 4) &&
+      isValidString(request.resource.data.aksi, 2, 60) &&
+      isValidString(request.resource.data.detail, 2, 500) &&
+      isValidString(request.resource.data.userEmail, 3, 120);
+
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 7. KOLEKSI PENGATURAN CETAK & METADATA OPERASIONAL (karcis_settings)
+    //    - Admin tidak dapat menulis dokumen konfigurasi sistem / API di luar
+    //      dokumen operasional 'signatories' dan 'facilities_meta'.
+    // =========================================================================
+    match /karcis_settings/{settingId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && settingId in ['signatories', 'facilities_meta'];
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // DENY DEFAULT: Tolak semua akses lain yang tidak disebutkan secara eksplisit
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
