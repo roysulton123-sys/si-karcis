@@ -6,8 +6,10 @@
 
 [build.environment]
   NODE_VERSION = "20"
-  # Firebase Web API Key bersifat identitas klien publik (keamanan dikontrol Firebase Auth & Firestore Rules)
-  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_API_KEY,FIREBASE_AUTH_DOMAIN,FIREBASE_PROJECT_ID,FIREBASE_STORAGE_BUCKET,FIREBASE_MESSAGING_SENDER_ID,FIREBASE_APP_ID"
+  # Konfigurasi Firebase Web SDK, APP_ENV, dan ADMIN_EMAILS memang dibutuhkan runtime klien (dist/js/env.generated.js);
+  # keamanan dikontrol penuh oleh Firebase Auth & Firestore Security Rules.
+  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_API_KEY,FIREBASE_AUTH_DOMAIN,FIREBASE_PROJECT_ID,FIREBASE_STORAGE_BUCKET,FIREBASE_MESSAGING_SENDER_ID,FIREBASE_APP_ID,ADMIN_EMAILS,APP_ENV"
+  SECRETS_SCAN_OMIT_PATHS = "dist/js/env.generated.js"
 
 [[headers]]
   for = "/*"
