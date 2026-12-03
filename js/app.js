@@ -8106,24 +8106,64 @@ function setupAndroidNativeAndPwaDashboard() {
     location.protocol.startsWith('http') &&
     location.hostname !== 'appassets.androidplatform.net'
   ) {
-    let swRefreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!swRefreshing && !location.search.includes('v=1.2.8')) {
-        swRefreshing = true;
-        window.location.replace('./dashboard.html?v=1.2.8');
-      }
-    });
     navigator.serviceWorker
       .register('./sw.js', { updateViaCache: 'none' })
-      .then((reg) => reg.update().catch(() => {}))
       .catch(() => {});
   }
 }
 
-function waitForFirebaseAuthUser() {
+function withTimeout(promise, ms, label = 'timeout') {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(createSafeUserError(`Koneksi ${label} melebihi batas waktu.`, 'unavailable')), ms)
+    )
+  ]);
+}
+
+function showAuthGuardError(message) {
+  const guard = document.getElementById('auth-guard-screen');
+  if (!guard) return;
+  guard.innerHTML = `
+    <div class="max-w-sm w-full rounded-2xl bg-slate-800 border border-slate-700 p-6 text-center space-y-4 shadow-xl">
+      <p class="text-sm font-bold text-rose-300">Gagal Memverifikasi Sesi</p>
+      <p class="text-xs text-slate-300 leading-relaxed"></p>
+      <div class="flex items-center justify-center gap-2.5 pt-1">
+        <button type="button" id="btn-guard-retry" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">Coba Lagi</button>
+        <button type="button" id="btn-guard-login" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-semibold">Ke Halaman Login</button>
+      </div>
+    </div>
+  `;
+  const msgEl = guard.querySelector('p.text-slate-300');
+  if (msgEl) msgEl.textContent = sanitizePlainText(message, { maxLen: 220 });
+  guard.querySelector('#btn-guard-retry')?.addEventListener('click', () => window.location.reload());
+  guard.querySelector('#btn-guard-login')?.addEventListener('click', () => {
+    localStorage.removeItem(LS_SESSION_KEY);
+    window.location.replace('./index.html');
+  });
+}
+
+function waitForFirebaseAuthUser(timeoutMs = 6000) {
   if (!auth) return Promise.resolve(null);
+  if (auth.currentUser) return Promise.resolve(auth.currentUser);
   return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+        resolve(auth.currentUser || null);
+      }
+    }, timeoutMs);
+
     const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       unsub();
       resolve(fbUser || null);
     });
@@ -8133,22 +8173,30 @@ function waitForFirebaseAuthUser() {
 async function initAuthAndBoot() {
   if (typeof document === 'undefined') return;
 
-  setupAndroidNativeAndPwaDashboard();
-  loadSignatories();
-  bindEvents();
+  try {
+    setupAndroidNativeAndPwaDashboard();
+    loadSignatories();
+    bindEvents();
+  } catch (initErr) {
+    safeDebugWarn('initAuthAndBoot:setup', initErr);
+  }
 
   async function bootWithSession() {
     // Jika Firebase Cloud aktif, WAJIB verifikasi token autentikasi Firebase & dokumen profil user
     if (isFirebaseConfigured() && auth && db) {
       try {
-        const fbUser = await waitForFirebaseAuthUser();
+        const fbUser = await waitForFirebaseAuthUser(6000);
         if (!fbUser) {
           localStorage.removeItem(LS_SESSION_KEY);
           window.location.replace('./index.html');
           return false;
         }
 
-        const profileSnap = await getDoc(doc(db, COL_USERS, fbUser.uid));
+        const profileSnap = await withTimeout(
+          getDoc(doc(db, COL_USERS, fbUser.uid)),
+          8000,
+          'verifikasi profil Firestore'
+        );
         let freshUser = null;
         if (profileSnap.exists()) {
           freshUser = sanitizeUserRecord({
@@ -8182,10 +8230,6 @@ async function initAuthAndBoot() {
         state.currentUser = freshUser;
         localStorage.setItem(LS_SESSION_KEY, JSON.stringify(toSessionSummary(freshUser)));
 
-        if (freshUser.role === 'admin') {
-          await migrateLocalDataToCloudOnce();
-        }
-
         onAuthStateChanged(auth, (activeUser) => {
           if (!activeUser) {
             detachAllListeners();
@@ -8197,11 +8241,21 @@ async function initAuthAndBoot() {
         hideAuthGuardScreen();
         applyRoleAccessUI();
         attachRealtimeListeners();
+
+        if (freshUser.role === 'admin') {
+          migrateLocalDataToCloudOnce().catch((migErr) => {
+            safeDebugWarn('migrateLocalDataToCloudOnce', migErr);
+          });
+        }
         return true;
       } catch (cloudErr) {
         safeDebugWarn('initAuthAndBoot:cloud', cloudErr);
-        localStorage.removeItem(LS_SESSION_KEY);
-        window.location.replace('./index.html');
+        showAuthGuardError(
+          getSafeErrorMessage(
+            cloudErr,
+            'Koneksi ke server Firebase gagal atau melebihi batas waktu. Periksa jaringan lalu coba lagi.'
+          )
+        );
         return false;
       }
     }
@@ -8240,6 +8294,14 @@ async function initAuthAndBoot() {
   }
 
   await bootWithSession();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('load', () => {
+    if (state.currentUser?.role === 'admin' && typeof window.Chart !== 'undefined') {
+      updateCharts();
+    }
+  });
 }
 
 if (typeof document !== 'undefined') {

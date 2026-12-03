@@ -69,8 +69,7 @@ if (isFirebaseConfigured()) {
   auth = getAuth(app);
   try {
     db = initializeFirestore(app, {
-      experimentalAutoDetectLongPolling: true,
-      useFetchStreams: false
+      experimentalAutoDetectLongPolling: true
     });
   } catch {
     db = getFirestore(app);

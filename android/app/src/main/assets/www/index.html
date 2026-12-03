@@ -3,9 +3,6 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-  <meta http-equiv="Pragma" content="no-cache" />
-  <meta http-equiv="Expires" content="0" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -269,10 +266,10 @@
                   id="reg-password"
                   type="password"
                   required
-                  minlength="8"
+                  minlength="6"
                   maxlength="128"
                   autocomplete="new-password"
-                  placeholder="Minimal 8 karakter (huruf dan angka)"
+                  placeholder="Minimal 6 karakter"
                   class="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 transition"
                 />
               </div>
@@ -283,7 +280,7 @@
                   id="reg-password-confirm"
                   type="password"
                   required
-                  minlength="8"
+                  minlength="6"
                   maxlength="128"
                   autocomplete="new-password"
                   placeholder="Ketik ulang kata sandi"
@@ -578,7 +575,7 @@
         <p class="text-slate-600 leading-relaxed">Buat akun Administrator lokal pertama secara aman (tidak ada kata sandi bawaan tersimpan di kode):</p>
         <div class="grid grid-cols-1 gap-2">
           <input id="local-setup-email" type="email" maxlength="120" placeholder="Email admin lokal (misal: admin@instansi.go.id)" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs" />
-          <input id="local-setup-pass" type="password" minlength="8" maxlength="128" placeholder="Kata sandi minimal 8 karakter (huruf & angka)" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs" />
+          <input id="local-setup-pass" type="password" minlength="6" maxlength="128" placeholder="Kata sandi minimal 6 karakter" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs" />
           <button type="button" id="btn-setup-local-admin" class="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs">Buat Admin Lokal</button>
         </div>
       `;
@@ -646,16 +643,8 @@
         location.protocol.startsWith('http') &&
         location.hostname !== 'appassets.androidplatform.net'
       ) {
-        let swRefreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!swRefreshing && !location.search.includes('v=1.2.8')) {
-            swRefreshing = true;
-            window.location.replace('./index.html?v=1.2.8');
-          }
-        });
         navigator.serviceWorker
           .register('./sw.js', { updateViaCache: 'none' })
-          .then((reg) => reg.update().catch(() => {}))
           .catch(() => {});
       }
     }
@@ -687,7 +676,7 @@
 
         if (!profile) {
           await signOut(auth);
-          throw createSafeUserError('Profil akun tidak ditemukan atau belum diaktifkan Administrator.');
+          throw createSafeUserError('Profil akun belum ditemukan atau belum diaktifkan di Firestore (karcis_users). Pastikan akun telah dibuatkan dokumen karcis_users/{UID} berstatus approved.');
         }
         if (profile.status === 'pending') {
           await signOut(auth);

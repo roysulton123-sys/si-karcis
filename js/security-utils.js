@@ -59,14 +59,11 @@ export function sanitizeNonNegativeNumber(val, { min = 0, max = 10000000000 } = 
 
 export function validatePasswordStrength(password) {
   const pw = String(password ?? '');
-  if (pw.length < 8) {
-    return { valid: false, message: 'Kata sandi minimal 8 karakter.' };
+  if (pw.length < 6) {
+    return { valid: false, message: 'Kata sandi minimal 6 karakter.' };
   }
   if (pw.length > 128) {
     return { valid: false, message: 'Kata sandi maksimal 128 karakter.' };
-  }
-  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) {
-    return { valid: false, message: 'Kata sandi harus mengandung kombinasi huruf dan angka.' };
   }
   return { valid: true, message: '' };
 }
@@ -189,7 +186,7 @@ export function getSafeErrorMessage(err, fallback = 'Terjadi kesalahan saat memp
     'auth/user-not-found': 'Nama lengkap / email atau kata sandi tidak sesuai.',
     'auth/invalid-email': 'Format email atau identitas masuk tidak valid.',
     'auth/email-already-in-use': 'Akun dengan nama/email tersebut sudah terdaftar.',
-    'auth/weak-password': 'Kata sandi terlalu lemah. Gunakan minimal 8 karakter dengan huruf dan angka.',
+    'auth/weak-password': 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.',
     'auth/too-many-requests': 'Terlalu banyak percobaan masuk. Tunggu beberapa saat lalu coba lagi.',
     'auth/network-request-failed': 'Koneksi jaringan terganggu. Periksa sambungan internet Anda.',
     'permission-denied': 'Anda tidak memiliki izin untuk melakukan operasi ini.',

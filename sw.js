@@ -1,5 +1,5 @@
 const APP_VERSION = '1.2.8';
-const CACHE_NAME = 'sikarcis-shell-v13';
+const CACHE_NAME = 'sikarcis-shell-v14';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -30,23 +30,6 @@ self.addEventListener('activate', (event) => {
         Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
-      .then(async () => {
-        const clientList = await self.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true
-        });
-        for (const client of clientList) {
-          try {
-            const u = new URL(client.url);
-            if (u.searchParams.get('v') !== APP_VERSION && 'navigate' in client) {
-              u.searchParams.set('v', APP_VERSION);
-              await client.navigate(u.href);
-            }
-          } catch {
-            // Abaikan bila client tidak mendukung navigate
-          }
-        }
-      })
   );
 });
 
@@ -60,16 +43,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Bypass HTTP disk cache agar pembaruan web desktop selalu langsung tampil
+  // Konfigurasi runtime (.env) selalu prioritaskan jaringan agar tidak memakai env lama
+  if (url.pathname.endsWith('/js/env.generated.js')) {
+    event.respondWith(
+      fetch(req, { cache: 'no-cache' }).catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Stale-While-Revalidate: tampilkan instan dari cache saat refresh, lalu perbarui di latar belakang
   event.respondWith(
-    fetch(url.href, { cache: 'no-store' })
-      .then((networkRes) => {
-        if (networkRes && networkRes.status === 200) {
-          const copy = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
-        }
-        return networkRes;
-      })
-      .catch(() => caches.match(req))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached =
+        (await cache.match(req)) ||
+        (await cache.match(req, { ignoreSearch: true }));
+
+      const networkPromise = fetch(req)
+        .then((networkRes) => {
+          if (networkRes && networkRes.status === 200) {
+            cache.put(req, networkRes.clone()).catch(() => {});
+          }
+          return networkRes;
+        })
+        .catch(() => null);
+
+      if (cached) {
+        event.waitUntil(networkPromise);
+        return cached;
+      }
+
+      const fresh = await networkPromise;
+      return fresh || Response.error();
+    })
   );
 });
