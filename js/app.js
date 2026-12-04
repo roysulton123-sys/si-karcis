@@ -8152,11 +8152,6 @@ function bindEvents() {
     state.filters.stok.page = 1;
     renderStokTable();
   });
-  document.getElementById('filter-stok-perpage')?.addEventListener('change', (e) => {
-    state.filters.stok.perPage = parseInt(e.target.value, 10) || 10;
-    state.filters.stok.page = 1;
-    renderStokTable();
-  });
 
   // Modal Edit Stok Gudang (Admin)
   document.getElementById('form-edit-stock')?.addEventListener('submit', handleEditStockSubmit);
