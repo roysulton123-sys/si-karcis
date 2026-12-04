@@ -2816,8 +2816,8 @@ function renderAuditLogsUI() {
   const periodLabel = document.getElementById('logs-period-label');
   if (periodLabel) {
     periodLabel.textContent = isMonthly
-      ? `Menampilkan Bulan ${getMonthNameId(targetMonth)} ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`
-      : `Menampilkan 1 Tahun Penuh • TA ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`;
+      ? `Bulan ${getMonthNameId(targetMonth)} ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`
+      : `TA ${state.tahun} (${formatNumber(periodLogs.length)} riwayat)`;
   }
 
   const monthSelect = document.getElementById('filter-logs-month');
@@ -2859,7 +2859,7 @@ function renderAuditLogsUI() {
     if (filtered.length === 0) {
       modalBody.innerHTML = `<p class="py-8 text-center text-slate-400">${
         isMonthly
-          ? `Tidak ada riwayat pada Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}. Pilih bulan lain atau "Semua Bulan (1 Tahun Penuh)".`
+          ? `Tidak ada riwayat pada Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}. Pilih bulan lain atau "Pilih Bulan" untuk melihat semua.`
           : 'Tidak ada catatan aktivitas yang cocok.'
       }</p>`;
     } else {
