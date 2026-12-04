@@ -1741,6 +1741,7 @@ function removeAdminDomForRegularUser() {
     'modal-notifications',
     'modal-logs',
     'modal-facility',
+    'modal-edit-stock',
     'modal-user-facilities',
     'modal-admin-create-user'
   ];
@@ -2187,7 +2188,8 @@ function populateFacilitySelects() {
 
   const adminSelectConfigs = [
     ['dist-facility', 'Pilih fasilitas...'],
-    ['stok-facility', '-- Pilih Fasilitas dari Fasilitas & Tarif --']
+    ['stok-facility', '-- Pilih Fasilitas dari Fasilitas & Tarif --'],
+    ['edit-stok-facility', '-- Pilih Fasilitas --']
   ];
   adminSelectConfigs.forEach(([selectId, emptyText]) => {
     const sel = document.getElementById(selectId);
@@ -2614,6 +2616,7 @@ function updateCharts() {
 
 const ACTION_LABELS = {
   TAMBAH_STOK: 'Stok Masuk',
+  EDIT_STOK: 'Edit Stok',
   HAPUS_STOK: 'Hapus Stok',
   DISTRIBUSI_KARCIS: 'Karcis Keluar',
   HAPUS_DISTRIBUSI: 'Hapus Pengeluaran',
@@ -6688,12 +6691,19 @@ function renderStokTable() {
             <span class="font-bold ${sisaTextColor}">${bdlSisa.shortFormatted}</span>${sisaWarnBadge}
             <span class="block text-[11px] text-slate-500">${formatNumber(sisa)} Lembar</span>
           </td>
-          <td class="py-3 px-3.5 text-right">
-            <button type="button" data-delete-stok="${escapeHtml(s.id)}" title="Hapus Stok" class="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
-              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-            </button>
+          <td class="py-3 px-3.5 text-right whitespace-nowrap">
+            <div class="inline-flex items-center justify-end gap-1">
+              <button type="button" data-edit-stok="${escapeHtml(s.id)}" title="Edit Stok" aria-label="Edit Stok" class="p-1.5 rounded-xl text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                </svg>
+              </button>
+              <button type="button" data-delete-stok="${escapeHtml(s.id)}" title="Hapus Stok" aria-label="Hapus Stok" class="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            </div>
           </td>
         </tr>
       `;
@@ -6738,13 +6748,231 @@ function renderStokTable() {
               <span class="block text-[11px] text-slate-500">${formatNumber(sisa)} Lembar</span>
             </div>
           </div>
-          <div class="flex justify-end pt-1">
+          <div class="flex items-center justify-end gap-3 pt-1">
+            <button type="button" data-edit-stok="${escapeHtml(s.id)}" title="Edit Stok" class="inline-flex items-center gap-1 text-xs text-blue-700 font-semibold">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+              Edit
+            </button>
             <button type="button" data-delete-stok="${escapeHtml(s.id)}" class="text-xs text-rose-600 font-semibold">Hapus</button>
           </div>
         </div>
       `;
     })
     .join('');
+}
+
+function updateEditStockPreview() {
+  const stockId = document.getElementById('edit-stok-id')?.value || '';
+  const stk = state.stocks.find((s) => s.id === stockId);
+  const facId = document.getElementById('edit-stok-facility')?.value || '';
+  const selectedFac = state.facilities.find((f) => f.id === facId) || null;
+  const tarifInput = document.getElementById('edit-stok-tarif');
+  const kode = sanitizeKodeSeriInput(document.getElementById('edit-stok-kode')?.value || '');
+  const mulai = sanitizePositiveInt(document.getElementById('edit-stok-mulai')?.value || '0', { min: 1, max: 9999999 });
+  const sampai = sanitizePositiveInt(document.getElementById('edit-stok-sampai')?.value || '0', { min: 1, max: 9999999 });
+  const infoEl = document.getElementById('edit-stok-preview-info');
+
+  if (tarifInput && selectedFac) {
+    tarifInput.value = String(Math.max(0, Number(selectedFac.tarifSatuan) || 0));
+  }
+  if (!stk || !infoEl) return;
+
+  const sudahKeluar = Math.max(0, (Number(stk.totalAwal) || 0) - (Number(stk.sisaStok) || 0));
+  if (!kode || !mulai || !sampai || sampai < mulai) {
+    infoEl.className = 'rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800';
+    infoEl.textContent = 'Lengkapi kode seri serta rentang nomor (Sampai Nomor >= Dari Nomor).';
+    return;
+  }
+
+  const totalBaru = sampai - mulai + 1;
+  const sisaBaru = totalBaru - sudahKeluar;
+  const seriBaru = formatSeriRange(kode, mulai, sampai);
+
+  if (sisaBaru < 0) {
+    infoEl.className = 'rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium';
+    infoEl.textContent = `Total lembar baru (${formatNumber(totalBaru)}) lebih kecil dari jumlah yang sudah dikeluarkan (${formatNumber(sudahKeluar)} Lembar).`;
+    return;
+  }
+
+  const otherStocks = state.stocks.filter((b) => b.id !== stk.id);
+  const overlap =
+    !stk.isReturBatch && selectedFac
+      ? findOverlappingStockBatch(otherStocks, selectedFac.id, kode, mulai, sampai, selectedFac.namaFasilitas)
+      : null;
+
+  if (overlap) {
+    infoEl.className = 'rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium';
+    infoEl.textContent = `Rentang seri tumpang tindih dengan batch lain: ${formatSeriRange(overlap.kodeHuruf, overlap.angkaMulai, overlap.angkaSampai)}.`;
+    return;
+  }
+
+  infoEl.className = 'rounded-xl bg-blue-50/70 border border-blue-200 p-3 text-xs text-slate-700 leading-relaxed';
+  infoEl.innerHTML = `Seri Baru: <strong class="font-mono-seri text-blue-800">${escapeHtml(seriBaru)}</strong> (${formatNumber(totalBaru)} Lembar) &bull; Sudah keluar: <strong>${formatNumber(sudahKeluar)} Lembar</strong> &bull; Sisa baru: <strong class="text-emerald-700">${formatNumber(sisaBaru)} Lembar</strong>`;
+}
+
+function openEditStockModal(stockId) {
+  if (!requireAdmin('mengedit batch stok gudang')) return;
+  const stk = state.stocks.find((s) => s.id === stockId);
+  if (!stk) return;
+
+  populateFacilitySelects();
+
+  const modal = document.getElementById('modal-edit-stock');
+  const idInput = document.getElementById('edit-stok-id');
+  const facSelect = document.getElementById('edit-stok-facility');
+  const tarifInput = document.getElementById('edit-stok-tarif');
+  const kodeInput = document.getElementById('edit-stok-kode');
+  const mulaiInput = document.getElementById('edit-stok-mulai');
+  const sampaiInput = document.getElementById('edit-stok-sampai');
+  const tglInput = document.getElementById('edit-stok-tanggal');
+
+  if (!modal || !idInput || !facSelect || !kodeInput || !mulaiInput || !sampaiInput) return;
+
+  idInput.value = stk.id;
+  if (stk.facilityId && Array.from(facSelect.options).some((o) => o.value === stk.facilityId)) {
+    facSelect.value = stk.facilityId;
+  } else {
+    const byName = state.facilities.find(
+      (f) => normalizeFacilityName(f.namaFasilitas) === normalizeFacilityName(stk.jenisFasilitas)
+    );
+    facSelect.value = byName ? byName.id : '';
+  }
+
+  const matchedFac = state.facilities.find((f) => f.id === facSelect.value);
+  if (tarifInput) {
+    tarifInput.value = String(
+      matchedFac ? Number(matchedFac.tarifSatuan) || 0 : Number(stk.tarifSatuan) || 0
+    );
+  }
+  kodeInput.value = String(stk.kodeHuruf || '').toUpperCase();
+  mulaiInput.value = String(Number(stk.angkaMulai) || 1);
+  sampaiInput.value = String(Number(stk.angkaSampai) || 1);
+  if (tglInput) {
+    tglInput.value = getStockDateISO(stk) || getTodayISO();
+  }
+
+  updateEditStockPreview();
+  modal.classList.remove('hidden');
+}
+
+async function handleEditStockSubmit(e) {
+  e.preventDefault();
+  if (!requireAdmin('mengedit batch stok gudang')) return;
+
+  const stockId = document.getElementById('edit-stok-id')?.value || '';
+  const stk = state.stocks.find((s) => s.id === stockId);
+  if (!stk) return;
+
+  const facId = document.getElementById('edit-stok-facility')?.value || '';
+  const selectedFac = state.facilities.find((f) => f.id === facId) || null;
+  const kodeHuruf = sanitizeKodeSeriInput(document.getElementById('edit-stok-kode')?.value || '');
+  const angkaMulai = sanitizePositiveInt(document.getElementById('edit-stok-mulai')?.value || '0', { min: 1, max: 9999999 });
+  const angkaSampai = sanitizePositiveInt(document.getElementById('edit-stok-sampai')?.value || '0', { min: 1, max: 9999999 });
+  const tanggalMasuk = sanitizePlainText(document.getElementById('edit-stok-tanggal')?.value || '', { maxLen: 20 });
+
+  if (!selectedFac) {
+    showToast('warning', 'Fasilitas Belum Dipilih', 'Pilih fasilitas dari daftar Fasilitas & Tarif.');
+    return;
+  }
+  if (!kodeHuruf) {
+    showToast('warning', 'Kode Seri Tidak Valid', 'Masukkan kode seri karcis (maksimal 12 karakter huruf/angka).');
+    return;
+  }
+  if (!angkaMulai || !angkaSampai || angkaSampai < angkaMulai || angkaSampai - angkaMulai + 1 > 1000000) {
+    showToast('warning', 'Rentang Nomor Seri Tidak Valid', 'Pastikan nomor seri mulai >= 1, sampai >= mulai, dan maksimal 1.000.000 lembar.');
+    return;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggalMasuk)) {
+    showToast('warning', 'Tanggal Masuk Tidak Valid', 'Pilih tanggal masuk yang valid.');
+    return;
+  }
+
+  const sudahKeluar = Math.max(0, (Number(stk.totalAwal) || 0) - (Number(stk.sisaStok) || 0));
+  const totalAwal = angkaSampai - angkaMulai + 1;
+  const sisaStok = totalAwal - sudahKeluar;
+  if (sisaStok < 0) {
+    showToast(
+      'warning',
+      'Jumlah Kurang dari Karcis Keluar',
+      `Batch ini sudah mengeluarkan ${formatNumber(sudahKeluar)} lembar, sehingga total lembar tidak boleh kurang dari ${formatNumber(sudahKeluar)}.`
+    );
+    return;
+  }
+
+  if (!stk.isReturBatch) {
+    const otherStocks = state.stocks.filter((b) => b.id !== stk.id);
+    const overlap = findOverlappingStockBatch(
+      otherStocks,
+      selectedFac.id,
+      kodeHuruf,
+      angkaMulai,
+      angkaSampai,
+      selectedFac.namaFasilitas
+    );
+    if (overlap) {
+      showToast(
+        'error',
+        'Nomor Seri Tumpang Tindih (Overlap)',
+        `Rentang tersebut beririsan dengan batch ${formatSeriRange(overlap.kodeHuruf, overlap.angkaMulai, overlap.angkaSampai)}.`
+      );
+      return;
+    }
+  }
+
+  const tarifSatuan = Math.max(0, Number(selectedFac.tarifSatuan) || 0);
+  const angkaSisaMulai = angkaMulai + sudahKeluar;
+  const newSeriRange = formatSeriRange(kodeHuruf, angkaMulai, angkaSampai);
+
+  const confirmed = await showConfirmModal({
+    title: 'Simpan Perubahan Stok Karcis?',
+    message: `Apakah Anda yakin ingin menyimpan perubahan stok "${selectedFac.namaFasilitas}" menjadi seri ${newSeriRange} (${formatNumber(
+      totalAwal
+    )} lembar, sisa ${formatNumber(sisaStok)} lembar)?`,
+    confirmText: 'Ya, Simpan Perubahan',
+    variant: 'primary'
+  });
+  if (!confirmed) return;
+
+  const updatedPayload = {
+    tanggalMasuk,
+    facilityId: selectedFac.id,
+    jenisFasilitas: selectedFac.namaFasilitas,
+    tarifSatuan,
+    kodeHuruf,
+    angkaMulai,
+    angkaSampai,
+    totalAwal,
+    sisaStok,
+    angkaSisaMulai
+  };
+
+  try {
+    if (state.mode === 'cloud') {
+      await updateDoc(doc(db, COL_STOCK, stockId), updatedPayload);
+    } else {
+      const stocks = readLocalArray(LS_STOCK_KEY);
+      const idx = stocks.findIndex((s) => s.id === stockId);
+      if (idx !== -1) {
+        stocks[idx] = { ...stocks[idx], ...updatedPayload };
+        writeLocalArray(LS_STOCK_KEY, stocks);
+      }
+      refreshLocalState();
+    }
+
+    const oldRange = formatSeriRange(stk.kodeHuruf, stk.angkaMulai, stk.angkaSampai);
+    await logActivity(
+      'EDIT_STOK',
+      `Admin memperbarui batch stok ${stk.jenisFasilitas} (${oldRange}) menjadi ${selectedFac.namaFasilitas} (${newSeriRange}).`
+    );
+    notifyCrossTabSync('stocks');
+    document.getElementById('modal-edit-stock')?.classList.add('hidden');
+    showToast('success', 'Perubahan Stok Disimpan', `Batch stok ${selectedFac.namaFasilitas} (${newSeriRange}) berhasil diperbarui.`);
+  } catch (err) {
+    safeDebugWarn('handleEditStockSubmit', err);
+    showToast('error', 'Gagal Memperbarui Stok', getSafeErrorMessage(err, 'Terjadi kesalahan saat memperbarui batch stok.'));
+  }
 }
 
 async function handleDeleteStockBatch(stockId) {
@@ -7571,6 +7799,12 @@ function bindEvents() {
       return;
     }
 
+    const editStokBtn = e.target.closest('[data-edit-stok]');
+    if (editStokBtn) {
+      openEditStockModal(editStokBtn.getAttribute('data-edit-stok'));
+      return;
+    }
+
     const delStokBtn = e.target.closest('[data-delete-stok]');
     if (delStokBtn) {
       handleDeleteStockBatch(delStokBtn.getAttribute('data-delete-stok'));
@@ -7924,6 +8158,21 @@ function bindEvents() {
     renderStokTable();
   });
 
+  // Modal Edit Stok Gudang (Admin)
+  document.getElementById('form-edit-stock')?.addEventListener('submit', handleEditStockSubmit);
+  document.getElementById('btn-close-edit-stock-modal')?.addEventListener('click', () => {
+    document.getElementById('modal-edit-stock')?.classList.add('hidden');
+  });
+  document.getElementById('btn-cancel-edit-stock')?.addEventListener('click', () => {
+    document.getElementById('modal-edit-stock')?.classList.add('hidden');
+  });
+  ['edit-stok-facility', 'edit-stok-kode', 'edit-stok-mulai', 'edit-stok-sampai'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener(id === 'edit-stok-facility' ? 'change' : 'input', updateEditStockPreview);
+    }
+  });
+
   // Master Fasilitas (Admin)
   document.getElementById('btn-add-facility')?.addEventListener('click', () => openFacilityModal(null));
   document.getElementById('form-facility')?.addEventListener('submit', handleFacilitySubmit);
@@ -8084,6 +8333,7 @@ function setupAndroidNativeAndPwaDashboard() {
       'modal-notifications',
       'modal-logs',
       'modal-facility',
+      'modal-edit-stock',
       'modal-user-facilities',
       'modal-admin-create-user',
       'modal-retur'
