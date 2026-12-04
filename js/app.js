@@ -168,8 +168,8 @@ const state = {
     users: { search: '', status: 'ALL' },
     rep: { type: 'ALL', startDate: '', endDate: '', facilityId: 'ALL', status: 'ALL' },
     logsSearch: '',
-    logsPeriodMode: 'MONTH',
-    logsMonth: String(new Date().getMonth() + 1).padStart(2, '0')
+    logsPeriodMode: 'YEAR',
+    logsMonth: 'ALL'
   },
 
   // Chart.js Instances
@@ -1830,7 +1830,7 @@ const VIEW_METADATA = {
   },
   'portal-user': {
     title: 'Portal Petugas',
-    subtitle: 'Ajukan permintaan karcis dan laporkan sisa yang dikembalikan'
+    subtitle: 'Ajukan permintaan karcis, setoran, dan pengembalian sisa'
   }
 };
 
@@ -2670,7 +2670,47 @@ function formatActorLabel(userEmail) {
   return email;
 }
 
-function updateLogsSelectionUI() {
+function getFilteredAuditLogs() {
+  const targetMonth = state.filters.logsMonth || 'ALL';
+  const isMonthly = targetMonth !== 'ALL';
+  const periodLogs = isMonthly
+    ? state.logs.filter((l) => getLogMonth2Digit(l) === targetMonth)
+    : state.logs;
+
+  const q = String(state.filters.logsSearch || '').trim().toLowerCase();
+  const filtered = periodLogs.filter((l) => {
+    if (!q) return true;
+    const friendly = formatActionLabel(l.aksi).toLowerCase();
+    const actor = formatActorLabel(l.userEmail).toLowerCase();
+    return (
+      String(l.aksi || '').toLowerCase().includes(q) ||
+      friendly.includes(q) ||
+      actor.includes(q) ||
+      String(l.detail || '').toLowerCase().includes(q) ||
+      String(l.userEmail || '').toLowerCase().includes(q)
+    );
+  });
+
+  return { targetMonth, isMonthly, periodLogs, filtered };
+}
+
+function renderTrashIconButton(logId, compact = false) {
+  const sizeCls = compact ? 'w-3.5 h-3.5' : 'w-4 h-4';
+  const padCls = compact ? 'p-1' : 'p-1.5';
+  return `<button
+    type="button"
+    data-delete-log="${escapeHtml(logId)}"
+    aria-label="Hapus riwayat ini"
+    title="Hapus catatan ini"
+    class="${padCls} rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+  >
+    <svg class="${sizeCls}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+    </svg>
+  </button>`;
+}
+
+function updateLogsSelectionUI(filteredCountArg = null) {
   if (!(state.selectedLogIds instanceof Set)) {
     state.selectedLogIds = new Set();
   }
@@ -2678,6 +2718,7 @@ function updateLogsSelectionUI() {
   const countEl = document.getElementById('logs-selected-count');
   const delBtn = document.getElementById('btn-delete-selected-logs');
   const clearBtn = document.getElementById('btn-clear-log-selection');
+  const delAllBtn = document.getElementById('btn-delete-all-logs');
 
   if (countEl) countEl.textContent = String(count);
   if (delBtn) {
@@ -2687,9 +2728,14 @@ function updateLogsSelectionUI() {
   if (clearBtn) {
     clearBtn.classList.toggle('hidden', count === 0);
   }
+  if (delAllBtn) {
+    const availableCount =
+      typeof filteredCountArg === 'number' ? filteredCountArg : getFilteredAuditLogs().filtered.length;
+    delAllBtn.disabled = availableCount === 0;
+  }
 }
 
-async function handleDeleteLogs(rawIds) {
+async function handleDeleteLogs(rawIds, { deleteAll = false } = {}) {
   if (!requireAdmin('menghapus riwayat aktivitas')) return;
 
   const targetList = Array.isArray(rawIds) ? rawIds : [rawIds];
@@ -2697,14 +2743,24 @@ async function handleDeleteLogs(rawIds) {
   const uniqueIds = Array.from(new Set(targetList.filter((id) => id && existingSet.has(id))));
   if (uniqueIds.length === 0) return;
 
-  const isSingle = uniqueIds.length === 1;
+  const isSingle = uniqueIds.length === 1 && !deleteAll;
   const sampleLog = isSingle ? state.logs.find((l) => l.id === uniqueIds[0]) : null;
   const confirmed = await showConfirmModal({
-    title: isSingle ? 'Hapus Riwayat Aktivitas?' : `Hapus ${uniqueIds.length} Riwayat Aktivitas?`,
-    message: isSingle
+    title: deleteAll
+      ? 'Hapus Semua Riwayat Aktivitas?'
+      : isSingle
+      ? 'Hapus Riwayat Aktivitas?'
+      : `Hapus ${uniqueIds.length} Riwayat Aktivitas?`,
+    message: deleteAll
+      ? `Seluruh (${uniqueIds.length}) catatan riwayat aktivitas yang tampil akan dihapus permanen dari sistem.`
+      : isSingle
       ? `Catatan "${sampleLog?.detail || formatActionLabel(sampleLog?.aksi)}" akan dihapus permanen dari riwayat.`
       : `${uniqueIds.length} catatan riwayat aktivitas yang dipilih akan dihapus permanen dari sistem.`,
-    confirmText: isSingle ? 'Ya, Hapus Catatan' : `Ya, Hapus (${uniqueIds.length})`,
+    confirmText: deleteAll
+      ? `Ya, Hapus Semua (${uniqueIds.length})`
+      : isSingle
+      ? 'Ya, Hapus Catatan'
+      : `Ya, Hapus (${uniqueIds.length})`,
     variant: 'danger'
   });
   if (!confirmed) return;
@@ -2737,7 +2793,9 @@ async function handleDeleteLogs(rawIds) {
     showToast(
       'info',
       'Riwayat Aktivitas Dihapus',
-      isSingle
+      deleteAll
+        ? `Seluruh ${uniqueIds.length} catatan riwayat aktivitas berhasil dihapus.`
+        : isSingle
         ? '1 catatan riwayat aktivitas telah dihapus.'
         : `${uniqueIds.length} catatan riwayat aktivitas terpilih telah dihapus.`
     );
@@ -2750,11 +2808,7 @@ async function handleDeleteLogs(rawIds) {
 function renderAuditLogsUI() {
   pruneSelectedLogIds();
 
-  const isMonthly = state.filters.logsPeriodMode !== 'YEAR';
-  const targetMonth = state.filters.logsMonth || String(new Date().getMonth() + 1).padStart(2, '0');
-  const periodLogs = isMonthly
-    ? state.logs.filter((l) => getLogMonth2Digit(l) === targetMonth)
-    : state.logs;
+  const { targetMonth, isMonthly, periodLogs, filtered } = getFilteredAuditLogs();
 
   const sidebarCount = document.getElementById('sidebar-logs-count');
   if (sidebarCount) sidebarCount.textContent = formatNumber(periodLogs.length);
@@ -2767,19 +2821,8 @@ function renderAuditLogsUI() {
   }
 
   const monthSelect = document.getElementById('filter-logs-month');
-  const btnMonth = document.getElementById('btn-logs-mode-month');
-  const btnYear = document.getElementById('btn-logs-mode-year');
   if (monthSelect) {
     monthSelect.value = targetMonth;
-    monthSelect.classList.toggle('hidden', !isMonthly);
-  }
-  if (btnMonth && btnYear) {
-    btnMonth.className = isMonthly
-      ? 'px-2.5 py-1 rounded-md bg-blue-700 text-white shadow-2xs transition'
-      : 'px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition';
-    btnYear.className = !isMonthly
-      ? 'px-2.5 py-1 rounded-md bg-blue-700 text-white shadow-2xs transition'
-      : 'px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition';
   }
 
   const dashList = document.getElementById('dashboard-logs-list');
@@ -2802,14 +2845,7 @@ function renderAuditLogsUI() {
               <span class="text-[11px] text-slate-400 font-mono-seri">
                 ${escapeHtml(formatActorLabel(log.userEmail))} • ${formatTimestamp(log.waktu)}
               </span>
-              <button
-                type="button"
-                data-delete-log="${escapeHtml(log.id)}"
-                title="Hapus catatan ini"
-                class="px-2 py-0.5 rounded-md text-[11px] font-medium text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors shrink-0"
-              >
-                Hapus
-              </button>
+              ${renderTrashIconButton(log.id, true)}
             </div>
           </div>
         `
@@ -2820,24 +2856,10 @@ function renderAuditLogsUI() {
 
   const modalBody = document.getElementById('modal-logs-body');
   if (modalBody) {
-    const q = state.filters.logsSearch.trim().toLowerCase();
-    const filtered = periodLogs.filter((l) => {
-      if (!q) return true;
-      const friendly = formatActionLabel(l.aksi).toLowerCase();
-      const actor = formatActorLabel(l.userEmail).toLowerCase();
-      return (
-        String(l.aksi || '').toLowerCase().includes(q) ||
-        friendly.includes(q) ||
-        actor.includes(q) ||
-        String(l.detail || '').toLowerCase().includes(q) ||
-        String(l.userEmail || '').toLowerCase().includes(q)
-      );
-    });
-
     if (filtered.length === 0) {
       modalBody.innerHTML = `<p class="py-8 text-center text-slate-400">${
         isMonthly
-          ? `Tidak ada riwayat pada Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}. Pilih bulan lain atau klik "1 Tahun Penuh".`
+          ? `Tidak ada riwayat pada Bulan ${escapeHtml(getMonthNameId(targetMonth))} ${escapeHtml(state.tahun)}. Pilih bulan lain atau "Semua Bulan (1 Tahun Penuh)".`
           : 'Tidak ada catatan aktivitas yang cocok.'
       }</p>`;
     } else {
@@ -2863,13 +2885,7 @@ function renderAuditLogsUI() {
               </div>
               <div class="flex items-center gap-2 shrink-0">
                 <span class="text-[11px] font-mono-seri text-slate-400">${formatTimestamp(log.waktu)}</span>
-                <button
-                  type="button"
-                  data-delete-log="${escapeHtml(log.id)}"
-                  class="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border border-rose-200 transition-colors"
-                >
-                  Hapus
-                </button>
+                ${renderTrashIconButton(log.id, false)}
               </div>
             </div>
           </div>
@@ -2879,7 +2895,7 @@ function renderAuditLogsUI() {
     }
   }
 
-  updateLogsSelectionUI();
+  updateLogsSelectionUI(filtered.length);
 }
 
 /* ==========================================================================
@@ -7714,17 +7730,10 @@ function bindEvents() {
   document.getElementById('btn-close-logs-modal')?.addEventListener('click', () => {
     document.getElementById('modal-logs')?.classList.add('hidden');
   });
-  document.getElementById('btn-logs-mode-month')?.addEventListener('click', () => {
-    state.filters.logsPeriodMode = 'MONTH';
-    renderAuditLogsUI();
-  });
-  document.getElementById('btn-logs-mode-year')?.addEventListener('click', () => {
-    state.filters.logsPeriodMode = 'YEAR';
-    renderAuditLogsUI();
-  });
   document.getElementById('filter-logs-month')?.addEventListener('change', (e) => {
-    state.filters.logsMonth = e.target.value;
-    state.filters.logsPeriodMode = 'MONTH';
+    const val = e.target.value || 'ALL';
+    state.filters.logsMonth = val;
+    state.filters.logsPeriodMode = val === 'ALL' ? 'YEAR' : 'MONTH';
     renderAuditLogsUI();
   });
   document.getElementById('filter-logs-search')?.addEventListener('input', (e) => {
@@ -7753,6 +7762,13 @@ function bindEvents() {
   });
   document.getElementById('btn-delete-selected-logs')?.addEventListener('click', () => {
     handleDeleteLogs(Array.from(state.selectedLogIds));
+  });
+  document.getElementById('btn-delete-all-logs')?.addEventListener('click', () => {
+    const { filtered } = getFilteredAuditLogs();
+    handleDeleteLogs(
+      filtered.map((l) => l.id),
+      { deleteAll: true }
+    );
   });
 
   // Modal Persetujuan & Penolakan Permintaan Karcis (Admin)
